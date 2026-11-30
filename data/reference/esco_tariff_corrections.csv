@@ -1,0 +1,14 @@
+report_month,correction_date,value_before,value_after,source_url,note
+2016-03-01,2016-06-09,,8.2131922,https://esco.ge/ka/chvens-shesakheb/esco-news/corrected-price-of-balancing-electricity,corrected again 2016-12-27
+2016-04-01,2016-06-09,,10.5698605,https://esco.ge/ka/chvens-shesakheb/esco-news/corrected-price-of-balancing-electricity,equals GNERC final
+2016-07-01,2016-08-30,,9.2944467,https://esco.ge/ka/chvens-shesakheb/esco-news/corrected-price-of-balancing-electricity-july,corrected again 2016-12-27
+2016-01-01,2016-12-27,,,https://esco.ge/ka/chvens-shesakheb/esco-news/corrected-price-of-balancing-electricity-75,value not stated in post
+2016-03-01,2016-12-27,,,https://esco.ge/ka/chvens-shesakheb/esco-news/corrected-price-of-balancing-electricity-75,value not stated in post
+2016-06-01,2016-12-27,,,https://esco.ge/ka/chvens-shesakheb/esco-news/corrected-price-of-balancing-electricity-75,value not stated in post
+2016-07-01,2016-12-27,,,https://esco.ge/ka/chvens-shesakheb/esco-news/corrected-price-of-balancing-electricity-75,value not stated in post
+2016-08-01,2016-12-27,,,https://esco.ge/ka/chvens-shesakheb/esco-news/corrected-price-of-balancing-electricity-75,value not stated in post
+2016-10-01,2016-12-27,,,https://esco.ge/ka/chvens-shesakheb/esco-news/corrected-price-of-balancing-electricity-75,value not stated in post
+2017-03-01,2017-12-14,,,https://esco.ge/ka/chvens-shesakheb/esco-news/corrected-price-of-balancing-electricity-161,value not stated in post
+2017-09-01,2017-12-14,,,https://esco.ge/ka/chvens-shesakheb/esco-news/corrected-price-of-balancing-electricity-161,value not stated in post
+2024-09-01,2024-10-22,14.9976551,14.9982090,https://esco.ge/ka/chvens-shesakheb/esco-news/esco-826,exchange-rate difference cost added; equals GNERC final
+2025-08-01,2026-04-03,,16.6593894,https://esco.ge/ka/chvens-shesakheb/esco-news/esco-925,equals GNERC final
