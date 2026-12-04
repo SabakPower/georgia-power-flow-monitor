@@ -1,7 +1,8 @@
 """Process raw ESCO balancing electricity tariff tables into clean monthly files.
 
-Reads the two wide-format raw tables transcribed from the ESCO website, converts
-them to long format, corrects decimal-separator defects with a logged record of
+Reads the two wide-format raw tables transcribed from the ESCO website (2022 to
+2026, the last year partial), converts them to long format, drops the months of the
+partial year that ESCO has not published yet, corrects decimal-separator defects with a logged record of
 every correction, converts tetri/kWh to GEL/MWh, validates the result and writes
 one clean CSV per series to data/processed/esco/.
 
@@ -25,9 +26,15 @@ REPO_ROOT: Path = Path(__file__).resolve().parents[1]
 RAW_DIR: Path = REPO_ROOT / "data" / "raw" / "esco"
 PROCESSED_DIR: Path = REPO_ROOT / "data" / "processed" / "esco"
 
-EXPECTED_YEARS: tuple[int, ...] = (2022, 2023, 2024, 2025)
-EXPECTED_ROW_COUNT: int = len(EXPECTED_YEARS) * 12
+EXPECTED_YEARS: tuple[int, ...] = (2022, 2023, 2024, 2025, 2026)
+# The last year may be partial: ESCO publishes one month at a time. Every earlier
+# year must have all 12 months.
+PARTIAL_YEAR: int = EXPECTED_YEARS[-1]
+COMPLETE_YEARS: tuple[int, ...] = EXPECTED_YEARS[:-1]
 TETRI_PER_KWH_TO_GEL_PER_MWH: float = 10.0
+# ESCO publishes up to 9 decimals in tetri/kWh (2026 values), so 8 decimals in
+# GEL/MWh keep every published digit.
+GEL_PER_MWH_DECIMALS: int = 8
 
 MONTH_NAME_TO_NUMBER: dict[str, int] = {
     "January": 1,
@@ -43,6 +50,8 @@ MONTH_NAME_TO_NUMBER: dict[str, int] = {
     "November": 11,
     "December": 12,
 }
+
+MONTH_NUMBER_TO_NAME: dict[int, str] = {number: name for name, number in MONTH_NAME_TO_NUMBER.items()}
 
 OUTPUT_COLUMNS: list[str] = [
     "date",
@@ -86,7 +95,7 @@ def build_series_definitions() -> list[TariffSeries]:
         TariffSeries(
             name="sold",
             description="Weighted average tariff of balancing electricity sold by ESCO",
-            raw_path=RAW_DIR / "balancing_price_sold_wide.csv",
+            raw_path=RAW_DIR / "balancing_price_sold_wide_2022_2026.csv",
             output_path=PROCESSED_DIR / "balancing_tariff_sold_monthly_clean.csv",
             known_defects=((2024, 7),),
         ),
@@ -96,7 +105,7 @@ def build_series_definitions() -> list[TariffSeries]:
                 "Tariff of balancing electricity purchased by ESCO from "
                 "small-capacity deregulated power plants"
             ),
-            raw_path=RAW_DIR / "balancing_price_purchased_small_plants_wide.csv",
+            raw_path=RAW_DIR / "balancing_price_purchased_small_plants_wide_2022_2026.csv",
             output_path=(
                 PROCESSED_DIR / "balancing_tariff_purchased_small_plants_monthly_clean.csv"
             ),
@@ -114,7 +123,7 @@ def read_raw_wide(path: Path) -> pd.DataFrame:
         path: Path to the raw CSV.
 
     Returns:
-        DataFrame with columns month, 2022, 2023, 2024, 2025, all strings,
+        DataFrame with columns month and one per EXPECTED_YEARS, all strings,
         with surrounding whitespace removed.
 
     Raises:
@@ -167,6 +176,51 @@ def wide_to_long(wide_df: pd.DataFrame, series_name: str) -> pd.DataFrame:
 
     long_df["month_number"] = long_df["month"].map(MONTH_NAME_TO_NUMBER).astype(int)
     return long_df
+
+
+def drop_unpublished_months(long_df: pd.DataFrame, series_name: str) -> pd.DataFrame:
+    """Drop the trailing empty months of the partial year, and only those.
+
+    ESCO publishes the current year one month at a time, so the raw table has
+    empty cells after the latest published month of PARTIAL_YEAR. An empty cell
+    anywhere else (a complete year, or a gap before a published month) is a
+    transcription error and is left in place for parse_tariff_value to reject.
+
+    Args:
+        long_df: Long DataFrame as returned by wide_to_long.
+        series_name: Series identifier for log and error messages.
+
+    Returns:
+        DataFrame without the unpublished months of PARTIAL_YEAR.
+
+    Raises:
+        ValueError: If PARTIAL_YEAR has no published month, or has an empty
+            month before a published one.
+    """
+    partial = long_df[long_df["year"] == PARTIAL_YEAR].sort_values("month_number")
+    published = partial.loc[partial["raw_value"].str.strip() != "", "month_number"]
+    if published.empty:
+        raise ValueError(f"[{series_name}] No published months for {PARTIAL_YEAR}")
+
+    last_published = int(published.max())
+    gaps = partial[(partial["month_number"] < last_published) & (partial["raw_value"].str.strip() == "")]
+    if not gaps.empty:
+        raise ValueError(
+            f"[{series_name}] Empty {PARTIAL_YEAR} month(s) before the latest published month: "
+            f"{gaps['month'].tolist()}"
+        )
+
+    unpublished = (long_df["year"] == PARTIAL_YEAR) & (long_df["month_number"] > last_published)
+    if unpublished.any():
+        logger.info(
+            "[%s] %d: %d of 12 months published (to %s); %d not yet published, skipped",
+            series_name,
+            PARTIAL_YEAR,
+            last_published,
+            MONTH_NUMBER_TO_NAME[last_published],
+            int(unpublished.sum()),
+        )
+    return long_df.loc[~unpublished].reset_index(drop=True)
 
 
 def parse_tariff_value(raw_value: str, series_name: str, year: int, month: str) -> tuple[float, bool]:
@@ -255,22 +309,25 @@ def build_clean_frame(parsed_df: pd.DataFrame) -> pd.DataFrame:
 
     Returns:
         DataFrame with OUTPUT_COLUMNS, sorted by date. GEL/MWh is rounded to
-        6 decimals (lossless relative to source precision).
+        GEL_PER_MWH_DECIMALS (lossless relative to source precision).
     """
     clean_df = parsed_df.copy()
     clean_df["date"] = pd.to_datetime(
         {"year": clean_df["year"], "month": clean_df["month_number"], "day": 1}
     )
-    # Source precision is at most 7 decimals in tetri/kWh, so 6 decimals in GEL/MWh
-    # is lossless; rounding only removes floating-point noise from the * 10 step.
+    # Rounding only removes floating-point noise from the * 10 step; it must keep
+    # every published digit (see GEL_PER_MWH_DECIMALS).
     clean_df["tariff_gel_per_mwh"] = (
         clean_df["tariff_tetri_per_kwh"] * TETRI_PER_KWH_TO_GEL_PER_MWH
-    ).round(6)
+    ).round(GEL_PER_MWH_DECIMALS)
     return clean_df[OUTPUT_COLUMNS].sort_values("date").reset_index(drop=True)
 
 
 def validate_clean_frame(clean_df: pd.DataFrame, series_name: str) -> None:
     """Run structural checks on a clean tariff table before it is written.
+
+    Complete years must have all 12 months; PARTIAL_YEAR must run from
+    January without gaps.
 
     Args:
         clean_df: DataFrame as returned by build_clean_frame.
@@ -281,17 +338,16 @@ def validate_clean_frame(clean_df: pd.DataFrame, series_name: str) -> None:
     """
     failures: list[str] = []
 
-    if len(clean_df) != EXPECTED_ROW_COUNT:
-        failures.append(f"expected {EXPECTED_ROW_COUNT} rows, found {len(clean_df)}")
-
     found_years = sorted(clean_df["year"].unique().tolist())
     if found_years != list(EXPECTED_YEARS):
         failures.append(f"expected years {list(EXPECTED_YEARS)}, found {found_years}")
 
     for year, group in clean_df.groupby("year"):
         months = sorted(group["month_number"].tolist())
-        if months != list(range(1, 13)):
+        if year in COMPLETE_YEARS and months != list(range(1, 13)):
             failures.append(f"year {year} does not contain exactly months 1-12: {months}")
+        if year == PARTIAL_YEAR and months != list(range(1, len(months) + 1)):
+            failures.append(f"year {year} is not a run of months from January: {months}")
 
     duplicate_count = int(clean_df.duplicated(subset=["year", "month_number"]).sum())
     if duplicate_count:
@@ -368,7 +424,7 @@ def process_series(series: TariffSeries) -> pd.DataFrame:
     """
     logger.info("[%s] Reading %s", series.name, series.raw_path.relative_to(REPO_ROOT))
     wide_df = read_raw_wide(series.raw_path)
-    long_df = wide_to_long(wide_df, series.name)
+    long_df = drop_unpublished_months(wide_to_long(wide_df, series.name), series.name)
     parsed_df, corrections = parse_tariff_values(long_df, series.name)
     check_known_defects(series, corrections)
     clean_df = build_clean_frame(parsed_df)

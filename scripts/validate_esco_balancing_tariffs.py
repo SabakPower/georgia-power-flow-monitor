@@ -36,12 +36,17 @@ REQUIRED_COLUMNS: list[str] = [
 ]
 NUMERIC_COLUMNS: list[str] = ["year", "month_number", "tariff_tetri_per_kwh", "tariff_gel_per_mwh"]
 
-EXPECTED_YEARS: tuple[int, ...] = (2022, 2023, 2024, 2025)
-EXPECTED_ROW_COUNT: int = len(EXPECTED_YEARS) * 12
+EXPECTED_YEARS: tuple[int, ...] = (2022, 2023, 2024, 2025, 2026)
+# The last year may be partial (ESCO publishes one month at a time): it must run
+# from January without gaps. Every earlier year must have all 12 months.
+PARTIAL_YEAR: int = EXPECTED_YEARS[-1]
+COMPLETE_YEARS: tuple[int, ...] = EXPECTED_YEARS[:-1]
+MIN_ROW_COUNT: int = len(COMPLETE_YEARS) * 12 + 1
+MAX_ROW_COUNT: int = len(EXPECTED_YEARS) * 12
 TETRI_PER_KWH_TO_GEL_PER_MWH: float = 10.0
 
-# GEL/MWh is rounded to 6 decimals during processing, so the conversion check
-# must allow for up to 5e-7 of rounding difference.
+# GEL/MWh is rounded to 8 decimals during processing, so a 1e-6 tolerance only
+# absorbs floating-point noise and still catches any real conversion error.
 CONVERSION_TOLERANCE: float = 1e-6
 
 # A month-on-month move larger than this fraction is flagged for review.
@@ -152,6 +157,9 @@ def coerce_types(raw_df: pd.DataFrame) -> pd.DataFrame:
 def check_hard_failures(raw_df: pd.DataFrame, target: ValidationTarget) -> tuple[list[str], pd.DataFrame | None]:
     """Run all structural checks that make a file unusable if they fail.
 
+    Complete years must have all 12 months; PARTIAL_YEAR must run from January
+    without gaps.
+
     Args:
         raw_df: DataFrame as returned by load_clean_file.
         target: File definition, used for messages.
@@ -169,8 +177,10 @@ def check_hard_failures(raw_df: pd.DataFrame, target: ValidationTarget) -> tuple
     typed_df = coerce_types(raw_df)
     failures: list[str] = []
 
-    if len(typed_df) != EXPECTED_ROW_COUNT:
-        failures.append(f"{prefix} expected {EXPECTED_ROW_COUNT} rows, found {len(typed_df)}")
+    if not MIN_ROW_COUNT <= len(typed_df) <= MAX_ROW_COUNT:
+        failures.append(
+            f"{prefix} expected {MIN_ROW_COUNT} to {MAX_ROW_COUNT} rows, found {len(typed_df)}"
+        )
 
     null_counts = typed_df[[*NUMERIC_COLUMNS, "date"]].isna().sum()
     blank_months = int((typed_df["month"] == "").sum())
@@ -187,8 +197,10 @@ def check_hard_failures(raw_df: pd.DataFrame, target: ValidationTarget) -> tuple
 
     for year, group in typed_df.groupby("year"):
         months = sorted(group["month_number"].astype(int).tolist())
-        if months != list(range(1, 13)):
+        if int(year) in COMPLETE_YEARS and months != list(range(1, 13)):
             failures.append(f"{prefix} year {int(year)} does not contain exactly months 1-12: {months}")
+        if int(year) == PARTIAL_YEAR and months != list(range(1, len(months) + 1)):
+            failures.append(f"{prefix} year {int(year)} is not a run of months from January: {months}")
 
     duplicate_dates = int(typed_df["date"].duplicated().sum())
     if duplicate_dates:
@@ -303,6 +315,9 @@ def check_fixed_summer_tariff(typed_df: pd.DataFrame, target: ValidationTarget) 
     for year, group in typed_df.groupby("year"):
         summer = group[group["month_number"].isin(target.fixed_summer_months)].sort_values("month_number")
         summer_values = summer["tariff_tetri_per_kwh"].to_numpy()
+        if summer_values.size == 0:
+            # A partial year published only up to April has no summer months yet.
+            continue
         if not np.allclose(summer_values, summer_values[0], rtol=0.0, atol=1e-9):
             flags.append(
                 f"[{target.name}] {int(year)}: summer months {list(target.fixed_summer_months)} "

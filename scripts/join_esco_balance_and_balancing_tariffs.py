@@ -3,7 +3,8 @@
 Combines the monthly electricity balance (energy volumes) with the two monthly
 balancing electricity tariff series into one analysis-ready file.
 
-Coverage: the balance data covers 2021-2025, the tariff data 2022-2025. The
+Coverage: the balance data covers 2021-2025, the tariff data 2022 onwards
+(2026 partial; it has no balance data to join yet). The
 balance data is restricted to the 2022-2025 overlap BEFORE joining, and every
 output row is checked so that no month is silently lost or duplicated.
 

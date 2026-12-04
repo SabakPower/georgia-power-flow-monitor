@@ -3,47 +3,65 @@
 These files record regulated ESCO settlement tariffs. They are NOT market prices
 and must never be labelled or analysed as such.
 
-## balancing_price_sold_wide.csv
+## Current files (used by the pipeline)
+
+### balancing_price_sold_wide_2022_2026.csv
 
 - **Series:** Weighted average tariff of balancing electricity sold by ESCO
 - **Source URL:** https://esco.ge/ka/electricity/balancing-electricity-price
-- **Retrieval date:** 2026-10-13
+- **Retrieval date:** 2026-12-04
 - **Unit:** tetri/kWh (multiply by 10 for GEL/MWh)
-- **Coverage in file:** 2022-01 to 2025-12 (48 monthly values)
+- **Coverage in file:** 2022-01 to 2026-10 (58 monthly values). November and
+  December 2026 are left empty: not yet published at retrieval.
 - **Method:** Transcribed manually from the HTML table on the ESCO website
   (Georgian-language page). No file download is offered by the source.
 
-## balancing_price_purchased_small_plants_wide.csv
+### balancing_price_purchased_small_plants_wide_2022_2026.csv
 
 - **Series:** Tariff of balancing electricity purchased by ESCO from small-capacity
   deregulated power plants
 - **Source title (Georgian, as published):** მცირე სიმძლავრის დერეგულირებული
   ელექტროსადგურებიდან ესკო-ს მიერ შესყიდული საბალანსო ელექტროენერგიის ფასი, 2022-2026 წწ
 - **Source URL:** https://esco.ge/ka/electricity/balancing-electricity-price-of-the-deregulated-power-plants
-- **Retrieval date:** 2026-10-13
+- **Retrieval date:** 2026-12-04
 - **Unit:** tetri/kWh (multiply by 10 for GEL/MWh)
-- **Coverage in file:** 2022-01 to 2025-12 (48 monthly values)
+- **Coverage in file:** 2022-01 to 2026-10 (58 monthly values). November and
+  December 2026 are left empty: not yet published at retrieval.
 - **Method:** Transcribed manually from the HTML table on the ESCO website
   (Georgian-language page). No file download is offered by the source.
 
-## Transcription decisions (apply to both files)
+## Snapshot files (kept, not used by the pipeline)
+
+- `balancing_price_sold_wide.csv` and `balancing_price_purchased_small_plants_wide.csv`:
+  the first transcription, retrieved 2026-10-13, covering 2022-01 to 2025-12.
+- Check on 2026-12-04: every 2022-2025 value in these files is identical to the
+  source and to the 2022_2026 files. ESCO did not revise any earlier value.
+
+## Transcription decisions (apply to all files)
 
 1. Georgian month names were translated to English (January to December).
 2. Stray whitespace around values in the source HTML was trimmed.
 3. All digits are kept exactly as published, including trailing zeros.
-4. **2026 deliberately excluded.** ESCO had published January to August 2026 at
-   retrieval. The analysis scope is 2022 to 2025, so 2026 was not transcribed.
-   It is not missing data.
+   Published precision varies: up to 7 decimals for 2022-2025 and up to 9 for 2026.
+4. Months of the current year that ESCO has not yet published are left as empty
+   cells. The processing script skips trailing empty months of the last year only;
+   an empty cell anywhere else is treated as an error.
+
+## Scope change
+
+- The October 2026 scope was 2022-2025, with 2026 deferred to January 2027.
+- On 2026-12-04, 2026 (January to October) was brought forward to the dashboard.
+  The electricity balance join is unchanged: it still covers 2022-2025, because
+  balance data for 2026 is not available yet.
 
 ## Known source defects (preserved, not fixed)
 
-- `balancing_price_sold_wide.csv`, July 2024: published as `15,6159665`
-  (comma decimal separator). Kept exactly as published and quoted in the CSV so
-  the comma is not read as a column separator. Correction happens in the
-  processing step and is logged there.
+- Sold tariff, July 2024: published as `15,6159665` (comma decimal separator).
+  Kept exactly as published and quoted in the CSV so the comma is not read as a
+  column separator. Correction happens in the processing step and is logged there.
 
 ## Rules
 
 - Files in this folder are never modified after creation.
-- Adding 2026 (planned for January 2027) means saving a NEW file alongside these,
-  e.g. `balancing_price_sold_wide_2022_2026.csv`. Do not edit these files.
+- New data (for example November and December 2026) means saving a NEW file
+  alongside these, named for its coverage, and pointing the processing script at it.

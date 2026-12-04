@@ -1,7 +1,8 @@
 """Balancing electricity tariffs page for the Georgia Power Flow Monitor dashboard.
 
 Displays the two regulated ESCO balancing electricity tariff series for
-2022-2025. These are regulated ESCO settlement tariffs, NOT market prices.
+2022 onwards (the latest year may be partial). These are regulated ESCO
+settlement tariffs, NOT market prices.
 
 The page shows and summarises the values ESCO published, and states how each
 tariff is set under the Electricity Market Rules (Article 36¹(2) for the
@@ -47,11 +48,18 @@ SUMMER_MONTHS: tuple[int, ...] = (5, 6, 7, 8)
 SUMMER_LABEL: str = "May–Aug"
 REST_OF_YEAR_LABEL: str = "Rest of year (Jan–Apr, Sep–Dec)"
 
-RETRIEVAL_DATE: str = "2026-10-13"
+RETRIEVAL_DATE: str = "2026-12-04"
 
 # Enguri HPP tariff set by GNERC, tetri/kWh. Under Article 36¹(2) of the Electricity
 # Market Rules, ESCO pays small plants this tariff for balancing electricity in May-August.
-ENGURI_TARIFF_TETRI_PER_KWH: dict[int, float] = {2022: 1.857, 2023: 1.857, 2024: 2.412, 2025: 4.021}
+# 2026: GNERC N6 (24.04.2025) value, unchanged in ESCO's published 2026 data.
+ENGURI_TARIFF_TETRI_PER_KWH: dict[int, float] = {
+    2022: 1.857,
+    2023: 1.857,
+    2024: 2.412,
+    2025: 4.021,
+    2026: 4.021,
+}
 SMALL_PLANTS_KEY: str = "purchased_small_plants"
 TARIFF_TOLERANCE_TETRI: float = 0.0005
 
@@ -190,6 +198,40 @@ def format_month_list(dates: pd.Series) -> str:
     return "; ".join(parts)
 
 
+def coverage_label(data: dict[str, pd.DataFrame]) -> str:
+    """Describe the months covered by every series, e.g. "Jan 2022 – Oct 2026".
+
+    Args:
+        data: Mapping of series key to its DataFrame.
+
+    Returns:
+        First and last month common to all series.
+    """
+    first = max(tariff_df["date"].min() for tariff_df in data.values())
+    last = min(tariff_df["date"].max() for tariff_df in data.values())
+    return f"{first:%b %Y} – {last:%b %Y}"
+
+
+def year_labels(tariff_df: pd.DataFrame) -> dict[int, str]:
+    """Label each year, marking a partial year with its months, e.g. "2026 (Jan–Oct)".
+
+    Args:
+        tariff_df: DataFrame for one series.
+
+    Returns:
+        Mapping of year to display label.
+    """
+    labels: dict[int, str] = {}
+    for year, months in tariff_df.groupby("year")["month_number"]:
+        month_list = sorted(months.astype(int).tolist())
+        if len(month_list) == 12:
+            labels[int(year)] = str(year)
+        else:
+            first, last = MONTH_ABBREVIATIONS[month_list[0] - 1], MONTH_ABBREVIATIONS[month_list[-1] - 1]
+            labels[int(year)] = f"{year} ({first}–{last})"
+    return labels
+
+
 def render_card(column, label: str, value: str, footnote: str) -> None:
     """Render one bordered card: the value, with a short footnote in the grey line below.
 
@@ -202,13 +244,17 @@ def render_card(column, label: str, value: str, footnote: str) -> None:
     column.metric(label, value, delta=footnote, delta_color="off", delta_arrow="off", border=True)
 
 
-def render_header() -> None:
-    """Render the page title, intro and the regulated-tariff statement."""
+def render_header(data: dict[str, pd.DataFrame]) -> None:
+    """Render the page title, intro and the regulated-tariff statement.
+
+    Args:
+        data: Mapping of series key to its DataFrame (for the period shown).
+    """
     st.title("Balancing Tariffs")
     st.write("The two regulated tariffs ESCO uses to settle balancing electricity, and how each is set.")
     st.caption(
         "Regulated ESCO settlement tariffs, not market prices. Monthly values, "
-        "2022–2025, in GEL/MWh (converted from the published tetri/kWh × 10)."
+        f"{coverage_label(data)}, in GEL/MWh (converted from the published tetri/kWh × 10)."
     )
 
 
@@ -253,11 +299,12 @@ def render_mechanism(data: dict[str, pd.DataFrame]) -> None:
     if mismatches:
         st.warning("May–August check: " + "; ".join(mismatches) + ".")
     else:
-        years = sorted(ENGURI_TARIFF_TETRI_PER_KWH)
+        values = "; ".join(
+            f"{year}: {value}" for year, value in sorted(ENGURI_TARIFF_TETRI_PER_KWH.items())
+        )
         st.caption(
             "Check on the published data: every May–August value of the small-plants tariff equals "
-            f"the Enguri tariff for its year ({years[0]}–{years[-1]}: 1.857 tetri/kWh in 2022–2023, "
-            "2.412 in 2024, 4.021 in 2025)."
+            f"the Enguri tariff for its year (tetri/kWh: {values})."
         )
 
 
@@ -267,7 +314,7 @@ def render_overview(data: dict[str, pd.DataFrame]) -> None:
     Args:
         data: Mapping of series key to its DataFrame.
     """
-    st.subheader("Overview, 2022–2025")
+    st.subheader(f"Overview, {coverage_label(data)}")
 
     for series in SERIES:
         tariff_df = data[series.key]
@@ -336,6 +383,7 @@ def render_annual_averages(data: dict[str, pd.DataFrame]) -> None:
     annual_frames = []
     for series in SERIES:
         annual = data[series.key].groupby("year", as_index=False)["tariff_gel_per_mwh"].mean()
+        annual["year"] = annual["year"].map(year_labels(data[series.key]))
         annual["Tariff"] = series.label
         annual_frames.append(annual)
     annual_df = pd.concat(annual_frames, ignore_index=True)
@@ -351,8 +399,14 @@ def render_annual_averages(data: dict[str, pd.DataFrame]) -> None:
         labels={"year": "Year", "tariff_gel_per_mwh": "GEL/MWh (simple average)"},
         title="Annual Average Tariff, GEL/MWh",
     )
+    # Years are labels (a partial year reads "2026 (Jan-Oct)"): force a category axis,
+    # or Plotly treats the axis as numeric and silently drops the partial-year bar.
+    figure.update_xaxes(type="category")
     st.plotly_chart(figure, width="stretch")
-    st.caption("Simple average of the 12 monthly values in each year, not volume-weighted.")
+    st.caption(
+        "Simple average of the monthly values in each year, not volume-weighted. "
+        "A partial year averages only its published months, shown in brackets."
+    )
 
 
 def render_seasonal_heatmaps(data: dict[str, pd.DataFrame]) -> None:
@@ -381,7 +435,10 @@ def render_seasonal_heatmaps(data: dict[str, pd.DataFrame]) -> None:
         with column:
             st.plotly_chart(figure, width="stretch")
 
-    st.caption("Values in GEL/MWh. Darker cells mean a higher tariff within that series.")
+    st.caption(
+        "Values in GEL/MWh. Darker cells mean a higher tariff within that series. "
+        "Blank cells: not yet published."
+    )
 
 
 def build_seasonal_split(tariff_df: pd.DataFrame) -> pd.DataFrame:
@@ -398,7 +455,7 @@ def build_seasonal_split(tariff_df: pd.DataFrame) -> pd.DataFrame:
         {True: SUMMER_LABEL, False: REST_OF_YEAR_LABEL}
     )
     seasonal_df = split_df.groupby(["year", "Period"], as_index=False)["tariff_gel_per_mwh"].mean()
-    seasonal_df["year"] = seasonal_df["year"].astype(str)
+    seasonal_df["year"] = seasonal_df["year"].map(year_labels(tariff_df))
     return seasonal_df
 
 
@@ -424,6 +481,9 @@ def render_seasonal_split(data: dict[str, pd.DataFrame]) -> None:
             title=series.label,
         )
         figure.update_layout(legend=dict(orientation="h", y=-0.25, x=0.5, xanchor="center", title=None))
+        # Years are labels (a partial year reads "2026 (Jan-Oct)"): force a category axis,
+        # or Plotly treats the axis as numeric and silently drops the partial-year bar.
+        figure.update_xaxes(type="category")
         with column:
             st.plotly_chart(figure, width="stretch")
 
@@ -455,7 +515,7 @@ def build_stability_table(tariff_df: pd.DataFrame) -> pd.DataFrame:
     table["Range"] = table["Highest"] - table["Lowest"]
     table["Variability (CV %)"] = grouped.std() / grouped.mean() * 100
     table = table.round(1).reset_index().rename(columns={"year": "Year"})
-    table["Year"] = table["Year"].astype(str)
+    table["Year"] = table["Year"].map(year_labels(tariff_df))
     return to_display_table(table)
 
 
@@ -474,7 +534,7 @@ def render_stability_tables(data: dict[str, pd.DataFrame]) -> None:
             st.dataframe(build_stability_table(data[series.key]), width="stretch", hide_index=True)
 
     st.caption(
-        "Variability (CV %) is the standard deviation of the 12 monthly values divided by "
+        "Variability (CV %) is the standard deviation of the monthly values divided by "
         "their average. Higher means the tariff moved more within that year. For the "
         "small-plants tariff it is driven mainly by the fixed May–August (Enguri) value."
     )
@@ -515,8 +575,8 @@ of the same measure.
 
 def main() -> None:
     """Render the balancing electricity tariffs page."""
-    render_header()
     data = load_all_series()
+    render_header(data)
 
     render_mechanism(data)
     render_overview(data)
