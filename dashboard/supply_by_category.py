@@ -39,8 +39,13 @@ REQUIRED_COLUMNS: list[str] = [
 ]
 VALUE_COLUMNS: list[str] = ["supply_gwh", "non_balancing_gwh", "balancing_gwh"]
 
-EXPECTED_ROWS: int = 432
-EXPECTED_MONTHS: int = 48
+# Coverage rule: consecutive months from January 2022. The latest year may be
+# partial (ESCO publishes month by month); it then runs from January without gaps.
+FIRST_MONTH: pd.Timestamp = pd.Timestamp("2022-01-01")
+MIN_MONTHS: int = 48
+MONTH_ABBREVIATIONS: list[str] = [
+    "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
+]
 
 # Source category -> display series. Six series are shown; three deregulated hydro
 # categories are combined, and so are the fixed-rate hydro and support-scheme ones.
@@ -74,15 +79,16 @@ ACCEPTANCE_TOTALS: dict[int, tuple[float, float, float]] = {
     2023: (14917.1, 2491.9, 16.7),
     2024: (15209.7, 4139.9, 27.2),
     2025: (15125.3, 4453.4, 29.4),
+    2026: (12444.7, 3652.5, 29.3),  # January to October
 }
-# Agreed acceptance numbers: series -> % of pool for 2022, 2023, 2024, 2025.
-ACCEPTANCE_SHARES: dict[str, tuple[float, float, float, float]] = {
-    "Guaranteed-purchase hydro": (49.1, 62.3, 46.1, 43.3),
-    "Gardabani TPP 2": (27.9, 32.4, 26.1, 19.1),
-    "Other thermal": (1.6, 0.8, 11.0, 17.3),
-    "Imports": (19.3, 0.5, 13.7, 18.7),
-    "Deregulated hydro": (1.9, 3.9, 2.1, 0.1),
-    "Enguri/Vardnili + CfD": (0.3, 0.0, 1.1, 1.5),
+# Agreed acceptance numbers: series -> % of pool for 2022 to 2026 (2026: Jan to Oct).
+ACCEPTANCE_SHARES: dict[str, tuple[float, ...]] = {
+    "Guaranteed-purchase hydro": (49.1, 62.3, 46.1, 43.3, 47.7),
+    "Gardabani TPP 2": (27.9, 32.4, 26.1, 19.1, 15.0),
+    "Other thermal": (1.6, 0.8, 11.0, 17.3, 12.9),
+    "Imports": (19.3, 0.5, 13.7, 18.7, 20.6),
+    "Deregulated hydro": (1.9, 3.9, 2.1, 0.1, 1.7),
+    "Enguri/Vardnili + CfD": (0.3, 0.0, 1.1, 1.5, 2.0),
 }
 
 logger: logging.Logger = logging.getLogger(__name__)
@@ -134,9 +140,6 @@ def read_supply_file(path: Path) -> pd.DataFrame:
     if missing_columns:
         raise SupplyDataError(f"data file is missing columns: {', '.join(missing_columns)}")
 
-    if len(supply_df) != EXPECTED_ROWS:
-        raise SupplyDataError(f"expected {EXPECTED_ROWS} rows, found {len(supply_df)}")
-
     if supply_df[REQUIRED_COLUMNS].isna().any().any():
         raise SupplyDataError("data file contains empty values")
 
@@ -157,9 +160,16 @@ def read_supply_file(path: Path) -> pd.DataFrame:
     except (ValueError, TypeError) as exc:
         raise SupplyDataError("data file contains non-numeric values or invalid dates") from exc
 
-    months = supply_df["date"].nunique()
-    if months != EXPECTED_MONTHS:
-        raise SupplyDataError(f"expected {EXPECTED_MONTHS} months, found {months}")
+    month_index = pd.DatetimeIndex(sorted(supply_df["date"].unique()))
+    expected_index = pd.date_range(FIRST_MONTH, month_index.max(), freq="MS")
+    if len(month_index) < MIN_MONTHS or not month_index.equals(expected_index):
+        raise SupplyDataError(
+            f"expected consecutive months from {FIRST_MONTH:%b %Y}, found "
+            f"{len(month_index)} months with a gap or a different start"
+        )
+    expected_rows = len(month_index) * len(CATEGORY_TO_SERIES)
+    if len(supply_df) != expected_rows:
+        raise SupplyDataError(f"expected {expected_rows} rows, found {len(supply_df)}")
 
     if supply_df.duplicated(["date", "category"]).any():
         raise SupplyDataError("data file contains duplicate month and category rows")
@@ -169,11 +179,13 @@ def read_supply_file(path: Path) -> pd.DataFrame:
 
 
 @st.cache_data
-def load_supply_data(path_str: str) -> pd.DataFrame:
+def load_supply_data(path_str: str, modified_ns: int) -> pd.DataFrame:
     """Cached wrapper around read_supply_file.
 
     Args:
         path_str: Path to the supply file as a string (hashable for the cache).
+        modified_ns: The file's modification time. Only part of the cache key, so a
+            changed file is reloaded instead of being served from the cache.
 
     Returns:
         Validated supply DataFrame.
@@ -185,6 +197,22 @@ def load_supply_data(path_str: str) -> pd.DataFrame:
     for column in supply_df.select_dtypes(include=["string", "object"]).columns:
         supply_df[column] = supply_df[column].astype(object)
     return supply_df
+
+
+def year_label(supply_df: pd.DataFrame, year: int) -> str:
+    """Label a year, naming its months when the year is not complete.
+
+    Args:
+        supply_df: Supply DataFrame containing the year.
+        year: Calendar year.
+
+    Returns:
+        "2025" for a full year, "2026 (Jan–Oct)" for a partial one.
+    """
+    months = sorted(supply_df.loc[supply_df["year"] == year, "month"].astype(int).unique())
+    if len(months) in (0, 12):
+        return str(year)
+    return f"{year} ({MONTH_ABBREVIATIONS[months[0] - 1]}–{MONTH_ABBREVIATIONS[months[-1] - 1]})"
 
 
 def build_monthly_pool(supply_df: pd.DataFrame) -> pd.DataFrame:
@@ -258,7 +286,7 @@ def build_annual_table(supply_df: pd.DataFrame) -> pd.DataFrame:
 
     table = pd.DataFrame(
         {
-            "Year": totals.index.astype(str),
+            "Year": [year_label(supply_df, int(year)) for year in totals.index],
             "Total supply (GWh)": totals["supply_gwh"].round(1).to_numpy(),
             "Balancing pool (GWh)": totals["balancing_gwh"].round(1).to_numpy(),
             "Pool, % of supply": totals["pool_pct_of_supply"].round(1).to_numpy(),
@@ -281,8 +309,18 @@ def render_data_notes() -> None:
 - **Series grouping.** "Deregulated hydro" combines three deregulated hydro
   categories (under 13 MW, 13–40 MW and upper limit). "Enguri/Vardnili + CfD"
   combines the Enguri/Vardnili category and the support scheme.
-- **Unit.** The source sheet does not state the unit. GWh is assumed, and has
-  not yet been confirmed against the source sheet.
+- **Unit.** GWh. Checked: in every month, total supply in this report equals
+  ESCO's electricity balance delivery to network minus transit.
+- **2026 is partial** (January to October). ESCO publishes this report month by
+  month; annual figures for 2026 cover the published months only.
+- **2026 regrouping.** ESCO redefined its deregulated hydro groups in 2026 and
+  moved three plants (Shaori, Gumati, Rioni) between them. The three groups are
+  therefore shown only as one combined series, which is comparable across years.
+- **Labels are by contract, not technology.** "Guaranteed-purchase hydro" includes
+  the Kartli wind farm. The support scheme in "Enguri/Vardnili + CfD" includes
+  solar plants and, from 2026, the Zemo wind farm.
+- **Imports** include supply from Russia for Abkhazia. In 2026 this line also has
+  small balancing volumes (January and February).
 """
         )
 
@@ -295,7 +333,11 @@ def render_supply_by_category_section() -> None:
     st.subheader("Supply by seller category")
 
     try:
-        supply_df = load_supply_data(str(SUPPLY_FILE))
+        supply_df = load_supply_data(str(SUPPLY_FILE), SUPPLY_FILE.stat().st_mtime_ns)
+    except OSError as exc:
+        logger.error("Supply by category file not found: %s", exc)
+        st.error(f"Supply by category could not be loaded: data file not found ({SUPPLY_FILE.name}).")
+        return
     except SupplyDataError as exc:
         logger.error("Supply by category could not be loaded: %s", exc)
         st.error(f"Supply by category could not be loaded: {exc}.")
@@ -307,7 +349,7 @@ def render_supply_by_category_section() -> None:
 
     st.caption(
         "ESCO seller-side report. Balancing = electricity sold through ESCO's balancing pool; "
-        "the rest is direct contract (from mid-2024 also exchange). Unit assumed GWh."
+        "the rest is direct contract (from mid-2024 also exchange). Unit: GWh."
     )
 
     years = sorted(supply_df["year"].unique().tolist())
@@ -316,7 +358,13 @@ def render_supply_by_category_section() -> None:
         ["All", *years],
         horizontal=True,
         key="supply_by_category_year",
+        format_func=lambda option: option if option == "All" else year_label(supply_df, option),
     )
+    partial_years = [year for year in years if year_label(supply_df, year) != str(year)]
+    if partial_years and (selected == "All" or selected in partial_years):
+        st.info(
+            f"{year_label(supply_df, partial_years[-1])}: annual figures cover the published months only."
+        )
     view_df = supply_df if selected == "All" else supply_df[supply_df["year"] == selected]
 
     pool_df = build_monthly_pool(view_df)
@@ -407,7 +455,7 @@ def run_acceptance_check(path: Path = SUPPLY_FILE) -> bool:
         mismatches += 0 if ok else 1
         logger.log(
             logging.INFO if ok else logging.ERROR,
-            "%s %% of pool 2022-2025: expected %s | actual %s | %s",
+            "%s %% of pool by year: expected %s | actual %s | %s",
             series, expected_shares, actual_shares, "OK" if ok else "MISMATCH",
         )
 

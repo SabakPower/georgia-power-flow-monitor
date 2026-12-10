@@ -1,0 +1,35 @@
+ESCO supply by category - validation report
+
+V1 total = non_balancing + balancing, 9519 cells: 0 fail
+V2 plant rows sum to group row, 1395 comparisons: 0 fail
+V2b import supplier detail: see warnings (group-level import total is validated by V3b)
+V3a hydro subtotal row = sum of hydro groups, 117 comparisons: 0 fail
+V3b grand total = imports + thermal + hydro groups, 189 comparisons: 0 fail
+V4 sum of 12 months = annual column, 153 comparisons: 0 fail
+V5 category table sums to grand total, 189 comparisons: 0 fail
+
+Parse notes:
+  2022: 151 rows, 13 month columns incl. annual
+  2023: 150 rows, 13 month columns incl. annual
+  2024: 149 rows, 13 month columns incl. annual
+  2025: 158 rows, 13 month columns incl. annual
+  2026: 168 rows, 11 month columns incl. annual
+  12 merged cells in the wholesale-suppliers memo block set to NaN
+
+Warnings:
+  Source defect: 5 wholesale-suppliers memo cells (2026-08 and 2026 annual) do not foot; 'balancing' cells hold September totals in ESCO's file. Memo block only, not used in any category.
+  Import supplier detail does not foot: 2023-13 (largest gap -588.958 GWh in 'total', memo added) annual column mixes memo and additive Abkhazia lines
+  Import supplier detail does not foot: 2025-12 (largest gap +40.541 GWh in 'balancing', memo added)
+  Import supplier detail does not foot: 2025-13 (largest gap +40.541 GWh in 'balancing', memo added)
+  Import supplier detail does not foot: 2026-02 (largest gap +1.520 GWh in 'balancing', memo added)
+  Import supplier detail does not foot: 2026-03 (largest gap +0.910 GWh in 'balancing', memo added)
+  Import supplier detail does not foot: 2026-04 (largest gap +8.786 GWh in 'total', memo added)
+  Import supplier detail does not foot: 2026-13 (largest gap +11.216 GWh in 'balancing', memo added)
+
+Source notes:
+  2026 is a partial year (Jan-Oct, ten months); the annual column is Jan-Oct.
+  2026 category definitions changed. ESCO replaced the '13 - 40 MW' and 'up to 13 MW' hydro groups with 'licensee deregulated stations' and 'small-capacity deregulated stations'. Mapped to hydro_deregulated_13_40mw and hydro_deregulated_under_13mw.
+  Three Energo-Pro plants (Shaori, Gumati, Rioni) moved from the 'upper limit' group to 'licensee deregulated' in 2026, so hydro_deregulated_upper_limit and hydro_deregulated_13_40mw are NOT comparable across 2025/2026 on their own; the sum of the three deregulated categories is. Balancing volumes there are ~0 in most months but not in summer (July 2026: 22.9 + 14.7 + 22.7, about 60.4 GWh unrounded), so pool shares by these three categories must be compared only as their sum across 2025/2026.
+  2026 support scheme: the group row includes 0.067 GWh (July) from a Chiora HPP footnote line that is not itemised among the plants.
+  2026 import supplier detail leaves unitemised balancing volume of 1.520 GWh (Feb), 0.910 GWh (Mar) and 8.786 GWh (Apr). Import totals foot to the grand total.
+  Turkey (ESCO) appears as an import supplier from 2026.
