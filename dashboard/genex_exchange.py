@@ -358,8 +358,8 @@ def load_annual_supply_gwh() -> dict[int, float]:
         Mapping of year to supply GWh. Empty if the supply file cannot be read.
     """
     try:
-        supply_df = load_supply_data(str(SUPPLY_FILE))
-    except ValueError as exc:
+        supply_df = load_supply_data(str(SUPPLY_FILE), SUPPLY_FILE.stat().st_mtime_ns)
+    except (OSError, ValueError) as exc:
         logger.warning("ESCO supply data unavailable, shares shown as n/a: %s", exc)
         return {}
     months_per_year = supply_df.groupby("year")["date"].nunique()
