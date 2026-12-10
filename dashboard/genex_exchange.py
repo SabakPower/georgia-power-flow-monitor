@@ -3,8 +3,9 @@
 Reads the processed GENEX day-ahead files (data/processed/genex/) and shows how much
 energy cleared on the exchange, month by month and year by year, next to ESCO's
 annual supply. It also shows the traded price on GENEX (monthly, volume-weighted) and a
-descriptive comparison with ESCO's balancing tariff (sold). ESCO's figure is a regulated
-settlement tariff, not a market price. No statements about who trades or why.
+descriptive comparison with ESCO's balancing tariff (sold), and places the traded price
+between ESCO's small-plant tariff and the sold tariff (the corridor). Both ESCO figures are
+regulated settlement tariffs, not market prices. No statements about who trades or why.
 
 The CSVs have passed through Excel, so dates may be written as M/D/YYYY. The
 loaders accept both M/D/YYYY and YYYY-MM-DD, and build monthly dates from the
@@ -26,6 +27,7 @@ from pathlib import Path
 import pandas as pd
 import plotly.express as px
 import plotly.graph_objects as go
+from plotly.subplots import make_subplots
 import streamlit as st
 
 from supply_by_category import SUPPLY_FILE, load_supply_data
@@ -35,6 +37,7 @@ GENEX_DIR: Path = BASE_DIR / "data" / "processed" / "genex"
 DAILY_FILE: Path = GENEX_DIR / "genex_dam_daily_clean.csv"
 MONTHLY_FILE: Path = GENEX_DIR / "genex_dam_monthly_clean.csv"
 COMPARISON_FILE: Path = GENEX_DIR / "genex_vs_esco_monthly.csv"
+CORRIDOR_FILE: Path = GENEX_DIR / "genex_corridor_monthly.csv"
 
 EXPECTED_DAILY_ROWS: int = 171
 EXPECTED_MONTHLY_ROWS: int = 27
@@ -75,7 +78,7 @@ COMPARISON_COLUMNS: list[str] = [
     "esco_series2_gel_mwh",
     "gap_gel_mwh",
     "gap_pct",
-    "saving_gel",
+    "implied_gross_difference_gel",
     "representative_month",
 ]
 COMPARISON_NUMERIC: list[str] = [
@@ -87,7 +90,7 @@ COMPARISON_NUMERIC: list[str] = [
     "esco_series2_gel_mwh",
     "gap_gel_mwh",
     "gap_pct",
-    "saving_gel",
+    "implied_gross_difference_gel",
 ]
 # A month counts as representative with 10 or more traded days.
 REPRESENTATIVE_YES: str = "yes"
@@ -132,8 +135,44 @@ ESCO_COLOUR: str = px.colors.qualitative.Plotly[1]
 CONNECTOR_COLOUR: str = "rgba(150, 150, 150, 0.8)"
 FADED_OPACITY: float = 0.35
 
+# Corridor: both ESCO tariffs per month (built by scripts/build_genex_vs_esco.py).
+CORRIDOR_COLUMNS: list[str] = [
+    "period",
+    "year",
+    "month",
+    "small_plant_tariff_gel_per_mwh",
+    "sold_tariff_gel_per_mwh",
+    "tariff_gap_gel_per_mwh",
+    "genex_traded_price_gel_per_mwh",
+    "volume_mwh",
+    "days_traded",
+    "inside_corridor",
+]
+CORRIDOR_NUMERIC: list[str] = [
+    "year",
+    "month",
+    "small_plant_tariff_gel_per_mwh",
+    "sold_tariff_gel_per_mwh",
+    "tariff_gap_gel_per_mwh",
+    "genex_traded_price_gel_per_mwh",
+    "volume_mwh",
+    "days_traded",
+]
+# Months in which the small-plant tariff follows the lowest regulated plant tariff (Enguri).
+SUMMER_MONTHS: tuple[int, ...] = (5, 6, 7, 8)
+SMALL_PLANT_COLOUR: str = px.colors.qualitative.Plotly[2]
+CORRIDOR_FILL: str = "rgba(99, 110, 250, 0.22)"
+NO_TRADE_FILL: str = "rgba(160, 160, 160, 0.30)"
+NO_TRADE_EDGE: str = "rgba(160, 160, 160, 0.9)"
+NO_TRADE_LEGEND: str = "rgba(160, 160, 160, 0.6)"
+# Summer 2026: the usual trading season, with no cleared volume.
+NO_TRADE_SUMMER_START: pd.Timestamp = pd.Timestamp("2026-07-01")
+NO_TRADE_SUMMER_END: pd.Timestamp = pd.Timestamp("2026-10-01")
+# Agreed acceptance numbers: months inside / traded, tariff gap May-Aug and other months, % volume May-Aug.
+ACCEPTANCE_CORRIDOR: tuple[int, int, float, float, float] = (13, 13, 110.5, 38.2, 86.1)
+
 ACCEPTANCE_GAP_GEL_PER_MWH: dict[str, float] = {"2024-07": -29.72, "2025-04": -16.38, "2026-06": -31.06}
-ACCEPTANCE_IMPLIED_GEL_BY_YEAR: dict[int, int] = {2024: 439874, 2025: 2264722, 2026: 1066546}
+ACCEPTANCE_IMPLIED_GEL_BY_YEAR: dict[int, int] = {2024: 439873, 2025: 2264722, 2026: 1066546}
 ACCEPTANCE_REPRESENTATIVE: tuple[int, float, float] = (7, -20.3, -13.8)  # months, mean gap, mean gap %
 
 logger: logging.Logger = logging.getLogger(__name__)
@@ -620,7 +659,7 @@ def summarise_comparison(comparison_df: pd.DataFrame) -> dict[str, float | int |
         "mean_gap": float(representative["gap_gel_mwh"].mean()),
         "mean_gap_pct": float(representative["gap_pct"].mean()),
         "weighted_gap": weighted_gap,
-        "implied_by_year": comparison_df["saving_gel"].groupby(comparison_df["year"].astype(int)).sum(),
+        "implied_by_year": comparison_df["implied_gross_difference_gel"].groupby(comparison_df["year"].astype(int)).sum(),
     }
 
 
@@ -733,7 +772,7 @@ def build_comparison_table(comparison_df: pd.DataFrame) -> pd.DataFrame:
             "ESCO balancing tariff, sold (GEL/MWh)": comparison_df["esco_series2_gel_mwh"].astype(float).round(2).to_numpy(),
             "Gap (GEL/MWh)": comparison_df["gap_gel_mwh"].astype(float).round(2).to_numpy(),
             "Gap (%)": comparison_df["gap_pct"].astype(float).round(1).to_numpy(),
-            "Implied gross difference (GEL)": comparison_df["saving_gel"].astype(int).to_numpy(),
+            "Implied gross difference (GEL)": comparison_df["implied_gross_difference_gel"].astype(int).to_numpy(),
             "10+ traded days": ["yes" if flag else "no" for flag in comparison_df["representative"].astype(bool)],
         }
     )
@@ -787,7 +826,259 @@ def render_comparison(comparison_df: pd.DataFrame, summary: dict[str, float | in
         "Gap = traded price on GENEX minus ESCO balancing tariff (sold, Series 2). Different products: "
         "GENEX clears day-ahead by the hour; ESCO's figure is a regulated monthly settlement tariff. "
         "Descriptive only. Implied gross difference = volume × gap, not net of costs or risks. GEL. "
-        "Faded = fewer than 10 traded days. ESCO 2026 values from ESCO's published tariff page."
+        "Faded = fewer than 10 traded days. ESCO tariffs from the repository's ESCO tariff files."
+    )
+
+
+def read_corridor(path: Path) -> pd.DataFrame:
+    """Read and validate the GENEX corridor file (one row per GENEX month).
+
+    Args:
+        path: Path to genex_corridor_monthly.csv.
+
+    Returns:
+        Corridor table with a month-start date, a mid-month date and month_display.
+
+    Raises:
+        GenexDataError: If the file is missing, unreadable or fails a check.
+    """
+    label = "GENEX corridor"
+    corridor_df = read_csv_checked(path, CORRIDOR_COLUMNS, label)
+    corridor_df = to_numeric_checked(corridor_df, CORRIDOR_NUMERIC, label)
+    if len(corridor_df) != EXPECTED_MONTHLY_ROWS:
+        raise GenexDataError(f"{label}: expected {EXPECTED_MONTHLY_ROWS} months, found {len(corridor_df)}")
+    if not set(corridor_df["inside_corridor"]) <= {"yes", "no", "not_traded"}:
+        raise GenexDataError(f"{label}: unexpected values in inside_corridor")
+    if (corridor_df["small_plant_tariff_gel_per_mwh"] >= corridor_df["sold_tariff_gel_per_mwh"]).any():
+        raise GenexDataError(f"{label}: small-plant tariff is not below the sold tariff in every month")
+    corridor_df["date"] = pd.to_datetime(
+        {"year": corridor_df["year"].astype(int), "month": corridor_df["month"].astype(int), "day": 1}
+    )
+    corridor_df = corridor_df.sort_values("date").reset_index(drop=True)
+    corridor_df["mid_month"] = corridor_df["date"] + pd.Timedelta(days=14)
+    corridor_df["month_display"] = corridor_df["date"].dt.strftime("%b %Y")
+    corridor_df["volume_gwh"] = corridor_df["volume_mwh"] / 1000.0
+    return corridor_df
+
+
+@st.cache_data
+def load_corridor_data(path_str: str, modified_ns: int) -> pd.DataFrame:
+    """Cached wrapper around read_corridor.
+
+    Args:
+        path_str: Path to the corridor file as a string (hashable for the cache).
+        modified_ns: The file's modification time. Only part of the cache key, so a
+            changed file is reloaded instead of being served from the cache.
+
+    Returns:
+        Validated corridor table.
+    """
+    return to_object_dtype(read_corridor(Path(path_str)))
+
+
+def summarise_corridor(corridor_df: pd.DataFrame) -> dict[str, float | int]:
+    """Headline figures for the corridor cards.
+
+    Args:
+        corridor_df: Validated corridor table.
+
+    Returns:
+        Dictionary with months_inside, months_traded, gap_summer, gap_other and
+        summer_volume_pct (share of GENEX volume traded May to August).
+    """
+    traded = corridor_df[corridor_df["inside_corridor"] != "not_traded"]
+    summer = corridor_df["month"].astype(int).isin(SUMMER_MONTHS)
+    volume = corridor_df["volume_mwh"].astype(float)
+    gap = corridor_df["tariff_gap_gel_per_mwh"].astype(float)
+    return {
+        "months_inside": int((traded["inside_corridor"] == "yes").sum()),
+        "months_traded": int(len(traded)),
+        "gap_summer": float(gap[summer].mean()),
+        "gap_other": float(gap[~summer].mean()),
+        "summer_volume_pct": float(volume[summer].sum()) / float(volume.sum()) * 100,
+    }
+
+
+def build_corridor_chart(corridor_df: pd.DataFrame) -> go.Figure:
+    """Two panels on one time axis: the ESCO tariff band with GENEX prices, and GENEX volume.
+
+    Tariffs are monthly values, drawn as steps across each month. GENEX dots and
+    volume bars sit mid-month. Months without cleared volume have no dot and no bar.
+
+    Args:
+        corridor_df: Validated corridor table.
+
+    Returns:
+        Plotly figure.
+    """
+    # Step lines need one extra point at the end so the last month is drawn in full.
+    step_x = list(corridor_df["date"]) + [corridor_df["date"].iloc[-1] + pd.offsets.MonthBegin(1)]
+    small_y = list(corridor_df["small_plant_tariff_gel_per_mwh"].astype(float))
+    sold_y = list(corridor_df["sold_tariff_gel_per_mwh"].astype(float))
+    traded = corridor_df["inside_corridor"] != "not_traded"
+
+    figure = make_subplots(rows=2, cols=1, shared_xaxes=True, row_heights=[0.67, 0.33], vertical_spacing=0.06)
+    figure.add_trace(
+        go.Scatter(
+            x=step_x,
+            y=small_y + small_y[-1:],
+            mode="lines",
+            line={"shape": "hv", "color": SMALL_PLANT_COLOUR, "width": 2},
+            name="ESCO small-plant tariff",
+            hoverinfo="skip",
+        ),
+        row=1,
+        col=1,
+    )
+    figure.add_trace(
+        go.Scatter(
+            x=step_x,
+            y=sold_y + sold_y[-1:],
+            mode="lines",
+            line={"shape": "hv", "color": ESCO_COLOUR, "width": 2},
+            fill="tonexty",
+            fillcolor=CORRIDOR_FILL,
+            name="ESCO balancing tariff (sold)",
+            hoverinfo="skip",
+        ),
+        row=1,
+        col=1,
+    )
+    figure.add_trace(
+        go.Scatter(
+            x=corridor_df["mid_month"],
+            y=corridor_df["small_plant_tariff_gel_per_mwh"],
+            mode="markers",
+            marker={"size": 18, "opacity": 0},
+            customdata=corridor_df[
+                ["month_display", "sold_tariff_gel_per_mwh", "tariff_gap_gel_per_mwh"]
+            ].to_numpy(),
+            hovertemplate=(
+                "%{customdata[0]}<br>ESCO balancing tariff (sold): %{customdata[1]:,.2f} GEL/MWh"
+                "<br>ESCO small-plant tariff: %{y:,.2f} GEL/MWh"
+                "<br>Gap between tariffs: %{customdata[2]:,.2f} GEL/MWh<extra></extra>"
+            ),
+            showlegend=False,
+        ),
+        row=1,
+        col=1,
+    )
+    figure.add_trace(
+        go.Scatter(
+            x=corridor_df.loc[traded, "mid_month"],
+            y=corridor_df.loc[traded, "genex_traded_price_gel_per_mwh"],
+            mode="markers",
+            marker={"size": 10, "color": GENEX_COLOUR, "line": {"width": 1, "color": "white"}},
+            customdata=corridor_df.loc[traded, ["month_display", "days_traded", "volume_gwh"]].to_numpy(),
+            hovertemplate=(
+                "%{customdata[0]}<br>Traded price on GENEX: %{y:,.2f} GEL/MWh"
+                "<br>Traded days: %{customdata[1]}<br>Volume: %{customdata[2]:,.3f} GWh<extra></extra>"
+            ),
+            name="Traded price on GENEX",
+        ),
+        row=1,
+        col=1,
+    )
+    figure.add_trace(
+        go.Bar(
+            x=corridor_df.loc[traded, "mid_month"],
+            y=corridor_df.loc[traded, "volume_gwh"],
+            marker={"color": GENEX_COLOUR},
+            width=20 * 24 * 3600 * 1000,  # 20 days in milliseconds
+            customdata=corridor_df.loc[traded, ["month_display"]].to_numpy(),
+            hovertemplate="%{customdata[0]}<br>Volume on GENEX: %{y:,.3f} GWh<extra></extra>",
+            name="Volume on GENEX",
+            showlegend=False,
+        ),
+        row=2,
+        col=1,
+    )
+    # Summer 2026 is drawn over the band, semi-transparent, so the whole season reads as one
+    # block; dashed edges mark where it starts and ends, and a legend entry explains it.
+    figure.add_vrect(
+        x0=NO_TRADE_SUMMER_START,
+        x1=NO_TRADE_SUMMER_END,
+        fillcolor=NO_TRADE_FILL,
+        line={"color": NO_TRADE_EDGE, "width": 1, "dash": "dot"},
+        layer="above",
+        row="all",
+        col=1,
+    )
+    figure.add_annotation(
+        x=NO_TRADE_SUMMER_START + (NO_TRADE_SUMMER_END - NO_TRADE_SUMMER_START) / 2,
+        y=1.0,
+        xref="x",
+        yref="y domain",
+        text="<b>Summer 2026:<br>no trades</b>",
+        showarrow=False,
+        yanchor="bottom",
+        font={"size": 12},
+    )
+    figure.add_trace(
+        go.Scatter(
+            x=[None],
+            y=[None],
+            mode="markers",
+            marker={"symbol": "square", "size": 14, "color": NO_TRADE_LEGEND},
+            name="Summer 2026: no trades",
+            legendrank=1100,
+            hoverinfo="skip",
+        ),
+        row=1,
+        col=1,
+    )
+    figure.update_layout(
+        title="Traded Price on GENEX Between Two ESCO Tariffs, GEL/MWh",
+        legend={"orientation": "h", "yanchor": "top", "y": -0.12, "xanchor": "left", "x": 0},
+        hovermode="closest",
+        margin={"t": 90},
+    )
+    figure.update_yaxes(title_text="GEL/MWh", rangemode="tozero", row=1, col=1)
+    figure.update_yaxes(title_text="GWh", rangemode="tozero", row=2, col=1)
+    figure.update_xaxes(dtick="M3", tickformat="%b %Y", row=2, col=1)
+    return figure
+
+
+def render_corridor(corridor_df: pd.DataFrame) -> None:
+    """Render the corridor: three cards, the two-panel chart and its caption.
+
+    Args:
+        corridor_df: Validated corridor table.
+    """
+    summary = summarise_corridor(corridor_df)
+    st.subheader("Traded price between the two ESCO tariffs")
+    inside_column, gap_column, season_column = st.columns(3)
+    inside_column.metric(
+        "Traded months inside the band",
+        f"{summary['months_inside']} of {summary['months_traded']}",
+        border=True,
+        help="Months with cleared volume where the traded price on GENEX was above ESCO's small-plant "
+        "tariff and below ESCO's balancing tariff (sold).",
+    )
+    gap_column.metric(
+        "Gap between the tariffs, May to Aug",
+        f"{summary['gap_summer']:.1f} GEL/MWh",
+        delta=f"{summary['gap_other']:.1f} GEL/MWh in other months",
+        delta_color="off",
+        delta_arrow="off",
+        border=True,
+        help="Simple average of ESCO's balancing tariff (sold) minus ESCO's small-plant tariff, "
+        "over all months shown.",
+    )
+    season_column.metric(
+        "GENEX volume traded May to Aug",
+        f"{summary['summer_volume_pct']:.1f}%",
+        border=True,
+        help="Share of all volume cleared on GENEX in the months shown.",
+    )
+    st.plotly_chart(build_corridor_chart(corridor_df), width="stretch")
+    st.caption(
+        "Band: from ESCO's small-plant tariff (what ESCO pays small deregulated plants for output not sold "
+        "under contract or on the exchange, Market Rules Art. 36¹(2)) up to ESCO's balancing tariff, sold "
+        "(what buyers pay ESCO for balancing electricity, Art. 14(3)). Both are regulated settlement tariffs. "
+        "Dots: traded price on GENEX, monthly, volume-weighted. Lower panel: volume on GENEX; an empty month "
+        "had no cleared volume. July to September is normally the main trading season. Intraday trading "
+        "suspended from 1 Oct 2026 to 1 Jul 2027."
     )
 
 
@@ -818,8 +1109,8 @@ def render_data_notes(summary: dict[str, float | int | pd.Series] | None) -> Non
 - **Currency.** Prices are in GEL. The EUR and USD columns in the export are not used:
   they are zero on 3 traded days while the GEL price is positive.
 - **29 March 2026** has 23 traded hours, not 24.
-- **Share of supply** uses ESCO supply data, which is available up to December 2025.
-  2026 is therefore shown as n/a.
+- **Share of supply** uses ESCO supply data for complete years only. 2026 is partial
+  (January to October), so it is shown as n/a.
 - **Overlap with the Balancing Supply page.** ESCO's non-balancing volume includes
   exchange sales from mid-2024, so exchange volume is part of the non-balancing
   volume in the "supply by seller category" section.
@@ -830,8 +1121,8 @@ def render_data_notes(summary: dict[str, float | int | pd.Series] | None) -> Non
                 f"""
 - **July 2024 ESCO tariff** uses the corrected decimal (156.16 GEL/MWh); ESCO published it
   with a comma as the decimal separator.
-- **ESCO 2026 values** come from ESCO's published tariff page. The repository's ESCO tariff
-  files cover 2022-2025.
+- **ESCO tariffs** come from the repository's ESCO tariff files (final values), combined with
+  GENEX by scripts/build_genex_vs_esco.py.
 - **Average gap.** Simple average over the {summary['representative_months']} months with 10 or
   more traded days. Weighted by volume, the same months give {summary['weighted_gap']:.1f} GEL/MWh.
 """
@@ -880,6 +1171,17 @@ def render_genex_exchange_section() -> None:
         "Dot size = number of traded days. Thin market; months with few trading days are "
         "weakly representative. GEL only."
     )
+
+    try:
+        corridor_df = load_corridor_data(str(CORRIDOR_FILE), CORRIDOR_FILE.stat().st_mtime_ns)
+    except (OSError, GenexDataError) as exc:
+        logger.error("GENEX corridor could not be loaded: %s", exc)
+        st.error(f"GENEX corridor could not be loaded: {exc}.")
+    except Exception:  # UI boundary: the rest of the section must still render
+        logger.exception("Unexpected error loading the GENEX corridor")
+        st.error("GENEX corridor could not be loaded because of an unexpected error.")
+    else:
+        render_corridor(corridor_df)
 
     summary: dict[str, float | int | pd.Series] | None = None
     try:
@@ -972,10 +1274,25 @@ def run_acceptance_check() -> bool:
         report(f"{label} gap GEL/MWh", expected, actual, abs(actual - expected) < 1e-9)
     for year, expected in ACCEPTANCE_IMPLIED_GEL_BY_YEAR.items():
         actual = int(summary["implied_by_year"].get(year, 0))
-        report(f"{year} implied gross difference GEL", expected, actual, abs(actual - expected) <= 1)
+        report(f"{year} implied gross difference GEL", expected, actual, actual == expected)
     representative = (summary["representative_months"], round(summary["mean_gap"], 1), round(summary["mean_gap_pct"], 1))
     report("representative months / mean gap / mean gap %", ACCEPTANCE_REPRESENTATIVE, representative,
            representative == ACCEPTANCE_REPRESENTATIVE)
+
+    try:
+        corridor_summary = summarise_corridor(read_corridor(CORRIDOR_FILE))
+    except GenexDataError as exc:
+        logger.error("Corridor validation failed: %s", exc)
+        return False
+    corridor_actual = (
+        corridor_summary["months_inside"],
+        corridor_summary["months_traded"],
+        round(corridor_summary["gap_summer"], 1),
+        round(corridor_summary["gap_other"], 1),
+        round(corridor_summary["summer_volume_pct"], 1),
+    )
+    report("corridor inside/traded, gap May-Aug, gap other, % volume May-Aug", ACCEPTANCE_CORRIDOR,
+           corridor_actual, corridor_actual == ACCEPTANCE_CORRIDOR)
 
     logger.info("Acceptance check: %s", "ALL MATCH" if mismatches == 0 else f"{mismatches} MISMATCHES")
     return mismatches == 0
