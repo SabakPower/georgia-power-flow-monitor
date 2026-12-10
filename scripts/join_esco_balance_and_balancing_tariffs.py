@@ -3,9 +3,9 @@
 Combines the monthly electricity balance (energy volumes) with the two monthly
 balancing electricity tariff series into one analysis-ready file.
 
-Coverage: the balance data covers 2021-2025, the tariff data 2022 onwards
-(2026 partial; it has no balance data to join yet). The
-balance data is restricted to the 2022-2025 overlap BEFORE joining, and every
+Coverage: the balance data covers 2021 to October 2026, the tariff data 2022 to
+October 2026 (2026 is partial in both). The balance data is restricted to the
+2022-2026 overlap BEFORE joining, and every
 output row is checked so that no month is silently lost or duplicated.
 
 All values are carried through as text, exactly as they appear in the processed
@@ -33,8 +33,13 @@ PROCESSED_DIR: Path = REPO_ROOT / "data" / "processed" / "esco"
 BALANCE_PATH: Path = PROCESSED_DIR / "electricity_balance_monthly_clean.csv"
 OUTPUT_PATH: Path = PROCESSED_DIR / "electricity_balance_with_balancing_tariffs_monthly.csv"
 
-EXPECTED_YEARS: tuple[int, ...] = (2022, 2023, 2024, 2025)
-EXPECTED_JOINED_ROWS: int = len(EXPECTED_YEARS) * 12
+EXPECTED_YEARS: tuple[int, ...] = (2022, 2023, 2024, 2025, 2026)
+# The last year may be partial (ESCO publishes month by month): it must run from
+# January without gaps. Every earlier year must have all 12 months.
+PARTIAL_YEAR: int = EXPECTED_YEARS[-1]
+COMPLETE_YEARS: tuple[int, ...] = EXPECTED_YEARS[:-1]
+MIN_JOINED_ROWS: int = len(COMPLETE_YEARS) * 12 + 1
+MAX_JOINED_ROWS: int = len(EXPECTED_YEARS) * 12
 
 # Balance data starts in 2021; tariff coverage starts in 2022. Exactly the 12
 # months of 2021 are expected to fall outside the overlap. Any other result
@@ -174,7 +179,7 @@ def load_balance() -> pd.DataFrame:
 
 
 def restrict_to_overlap(balance_df: pd.DataFrame) -> pd.DataFrame:
-    """Keep only balance months inside the tariff coverage (2022-2025).
+    """Keep only balance months inside the tariff coverage (2022 onwards).
 
     Args:
         balance_df: Balance DataFrame with MONTH_KEY.
@@ -184,7 +189,7 @@ def restrict_to_overlap(balance_df: pd.DataFrame) -> pd.DataFrame:
 
     Raises:
         ValueError: If the excluded rows are not exactly the expected 12
-            months of 2021, or the remaining rows are not 48.
+            months of 2021, or the remaining row count is out of range.
     """
     in_overlap = balance_df[MONTH_KEY].dt.year.isin(EXPECTED_YEARS)
     excluded = balance_df.loc[~in_overlap]
@@ -205,10 +210,10 @@ def restrict_to_overlap(balance_df: pd.DataFrame) -> pd.DataFrame:
     )
 
     restricted = balance_df.loc[in_overlap].copy()
-    if len(restricted) != EXPECTED_JOINED_ROWS:
+    if not MIN_JOINED_ROWS <= len(restricted) <= MAX_JOINED_ROWS:
         raise ValueError(
             f"Electricity balance has {len(restricted)} rows in {list(EXPECTED_YEARS)}, "
-            f"expected {EXPECTED_JOINED_ROWS}"
+            f"expected {MIN_JOINED_ROWS} to {MAX_JOINED_ROWS}"
         )
     return restricted
 
@@ -284,8 +289,8 @@ def validate_joined(joined_df: pd.DataFrame, tariff_inputs: list[TariffInput]) -
     """
     failures: list[str] = []
 
-    if len(joined_df) != EXPECTED_JOINED_ROWS:
-        failures.append(f"expected {EXPECTED_JOINED_ROWS} rows, found {len(joined_df)}")
+    if not MIN_JOINED_ROWS <= len(joined_df) <= MAX_JOINED_ROWS:
+        failures.append(f"expected {MIN_JOINED_ROWS} to {MAX_JOINED_ROWS} rows, found {len(joined_df)}")
 
     years = sorted(joined_df[MONTH_KEY].dt.year.unique().tolist())
     if years != list(EXPECTED_YEARS):
@@ -293,8 +298,10 @@ def validate_joined(joined_df: pd.DataFrame, tariff_inputs: list[TariffInput]) -
 
     for year, group in joined_df.groupby(joined_df[MONTH_KEY].dt.year):
         months = sorted(group[MONTH_KEY].dt.month.tolist())
-        if months != list(range(1, 13)):
+        if year in COMPLETE_YEARS and months != list(range(1, 13)):
             failures.append(f"year {year} does not contain exactly months 1-12: {months}")
+        if year == PARTIAL_YEAR and months != list(range(1, len(months) + 1)):
+            failures.append(f"year {year} is not a run of months from January: {months}")
 
     for tariff_input in tariff_inputs:
         column = tariff_input.output_column

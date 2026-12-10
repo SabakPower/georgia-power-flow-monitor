@@ -1,8 +1,10 @@
 """Electricity Balance page for the Georgia Power Flow Monitor dashboard.
 
 Shows ESCO's monthly electricity balance for Georgia: generation by source,
-consumption and cross-border flows, one selected year at a time. All values are
-in GWh (1 GWh = 1 million kWh).
+the hydro split by plant category, consumption and cross-border flows, one
+selected year at a time, plus exports compared across years. All values are in
+GWh (1 GWh = 1 million kWh). The latest year may be partial (ESCO publishes
+month by month); it is labelled with its months.
 
 Layout follows the dashboard's house style: page title, one-line intro, section
 sub-headings, bordered cards, a caption under every chart and one data-notes
@@ -30,18 +32,35 @@ GENERATION_SOURCE_LABELS: dict[str, str] = {
     "hydro_mln_kwh": "Hydro",
     "thermal_mln_kwh": "Thermal",
     "wind_mln_kwh": "Wind",
+    "solar_mln_kwh": "Solar",
     "other_generation_mln_kwh": "Other",
 }
+# ESCO publishes a solar row only from 2026; earlier years have no solar value.
+NOT_PUBLISHED_COLUMNS: list[str] = ["solar_mln_kwh", "solar_share_pct"]
+NON_HYDRO_COLUMNS: list[str] = ["thermal_mln_kwh", "wind_mln_kwh", "solar_mln_kwh", "other_generation_mln_kwh"]
+
+# ESCO's technical hydro categories. They are not the same as regulated versus
+# deregulated plants: small plants are deregulated by law, seasonal is a mix.
+HYDRO_CATEGORY_LABELS: dict[str, str] = {
+    "hydro_regulatory_mln_kwh": "Regulatory (reservoir)",
+    "hydro_seasonal_mln_kwh": "Seasonal",
+    "hydro_small_mln_kwh": "Small",
+}
+
+SUMMER_EXPORT_MONTHS: tuple[int, ...] = (5, 6, 7, 8, 9)
+MONTH_ABBREVIATIONS: list[str] = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"]
 
 logger: logging.Logger = logging.getLogger(__name__)
 
 
 @st.cache_data
-def load_data(path_str: str) -> pd.DataFrame:
+def load_data(path_str: str, modified_ns: int) -> pd.DataFrame:
     """Load the processed ESCO electricity balance.
 
     Args:
         path_str: Path to the processed CSV, as a string (hashable for the cache).
+        modified_ns: The file's modification time. Only part of the cache key, so a
+            changed file is reloaded instead of being served from the cache.
 
     Returns:
         DataFrame with a parsed date column and text columns as object dtype.
@@ -61,6 +80,9 @@ def load_data(path_str: str) -> pd.DataFrame:
         raise ValueError(f"{path.name} has no date column")
 
     balance_df["date"] = pd.to_datetime(balance_df["date"])
+    for column in NOT_PUBLISHED_COLUMNS:
+        if column not in balance_df.columns:
+            balance_df[column] = float("nan")
     # pandas 3's default string dtype crashes st.dataframe's Arrow serialisation
     # (streamlit/streamlit#14609), so text columns are converted to object dtype.
     for column in balance_df.select_dtypes(include=["string", "object"]).columns:
@@ -107,6 +129,22 @@ def format_month(date_value: pd.Timestamp) -> str:
         Month abbreviation and year.
     """
     return pd.to_datetime(date_value).strftime("%b %Y")
+
+
+def year_label(balance_df: pd.DataFrame, year: int) -> str:
+    """Label a year, marking a partial year with its months, e.g. "2026 (Jan–Oct)".
+
+    Args:
+        balance_df: Full balance table.
+        year: Year to label.
+
+    Returns:
+        Display label.
+    """
+    months = sorted(balance_df.loc[balance_df["year"] == year, "month_number"].astype(int).tolist())
+    if not months or len(months) == MONTHS_PER_YEAR:
+        return str(year)
+    return f"{year} ({MONTH_ABBREVIATIONS[months[0] - 1]}–{MONTH_ABBREVIATIONS[months[-1] - 1]})"
 
 
 def resolve_net_imports(year_df: pd.DataFrame) -> tuple[pd.Series, float]:
@@ -209,16 +247,20 @@ def build_generation_shares(year_df: pd.DataFrame) -> pd.DataFrame:
         year_df: Balance rows for one year.
 
     Returns:
-        DataFrame with date and share columns Hydro, Non-hydro, Thermal, Wind and Other.
+        DataFrame with date and share columns Hydro, Non-hydro, Thermal, Wind,
+        Solar and Other. Solar is empty for years without a published solar row.
     """
     shares = year_df[["date", *GENERATION_SOURCE_LABELS]].copy()
-    non_hydro = shares["thermal_mln_kwh"] + shares["wind_mln_kwh"] + shares["other_generation_mln_kwh"]
+    non_hydro = shares[NON_HYDRO_COLUMNS].fillna(0.0).sum(axis=1)
     total = shares["hydro_mln_kwh"] + non_hydro
 
     shares["Hydro"] = calculate_share_pct(shares["hydro_mln_kwh"], total)
     shares["Non-hydro"] = calculate_share_pct(non_hydro, total)
     shares["Thermal"] = calculate_share_pct(shares["thermal_mln_kwh"], non_hydro)
     shares["Wind"] = calculate_share_pct(shares["wind_mln_kwh"], non_hydro)
+    shares["Solar"] = calculate_share_pct(shares["solar_mln_kwh"], non_hydro).where(
+        shares["solar_mln_kwh"].notna()
+    )
     shares["Other"] = calculate_share_pct(shares["other_generation_mln_kwh"], non_hydro)
     return shares
 
@@ -261,6 +303,7 @@ def render_generation_structure(year_df: pd.DataFrame) -> None:
     mix_long = year_df[["date", *GENERATION_SOURCE_LABELS]].melt(
         id_vars="date", var_name="generation_source", value_name="gwh"
     )
+    mix_long = mix_long.dropna(subset=["gwh"])  # no solar series before ESCO published one
     mix_long["generation_source"] = mix_long["generation_source"].replace(GENERATION_SOURCE_LABELS)
     figure = px.area(
         mix_long,
@@ -289,7 +332,7 @@ def render_generation_structure(year_df: pd.DataFrame) -> None:
     st.plotly_chart(
         build_share_area_chart(
             shares,
-            ["Thermal", "Wind", "Other"],
+            [column for column in ["Thermal", "Wind", "Solar", "Other"] if shares[column].notna().any()],
             "Share within non-hydro generation (%)",
             "Breakdown of Non-Hydro Generation",
         ),
@@ -299,6 +342,107 @@ def render_generation_structure(year_df: pd.DataFrame) -> None:
         "Composition of non-hydro generation only: percentages are within non-hydro generation, "
         "not total domestic generation."
     )
+
+
+def render_hydro_split(year_df: pd.DataFrame) -> None:
+    """Render monthly hydro generation by ESCO plant category as stacked bars.
+
+    Args:
+        year_df: Balance rows for one year.
+    """
+    st.markdown("#### Hydro by plant category")
+    figure = go.Figure()
+    for column, label in HYDRO_CATEGORY_LABELS.items():
+        figure.add_trace(
+            go.Bar(
+                x=year_df["date"],
+                y=year_df[column],
+                name=label,
+                offsetgroup="hydro",
+                hovertemplate=f"{label}: %{{y:,.1f}} GWh<extra></extra>",
+            )
+        )
+    figure.update_layout(
+        title="Monthly Hydro Generation by Plant Category, GWh",
+        barmode="stack",
+        hovermode="x unified",
+        xaxis_title="Month",
+        yaxis_title="GWh",
+        legend_title="Category",
+    )
+    figure.update_xaxes(hoverformat="%b %Y")
+    st.plotly_chart(figure, width="stretch")
+    st.caption(
+        "ESCO's technical categories: regulatory plants have reservoirs; seasonal and small plants are "
+        "mostly run-of-river. They are not the same as regulated versus deregulated plants."
+    )
+
+
+def render_export_comparisons(balance_df: pd.DataFrame, selected_year: int) -> None:
+    """Render exports May to September by year, and the selected year against the previous year.
+
+    Args:
+        balance_df: Full balance table (all years).
+        selected_year: Year shown on the page.
+    """
+    st.markdown("#### Exports, May to September, by year")
+    summer = balance_df[balance_df["month_number"].isin(SUMMER_EXPORT_MONTHS)]
+    by_year = summer.groupby("year").agg(
+        export_gwh=("export_mln_kwh", "sum"), months=("month_number", "nunique")
+    ).reset_index()
+    by_year = by_year[by_year["months"] == len(SUMMER_EXPORT_MONTHS)]
+    figure = go.Figure(
+        go.Bar(
+            x=by_year["year"].astype(str),
+            y=by_year["export_gwh"],
+            text=[f"{value:,.0f}" for value in by_year["export_gwh"]],
+            textposition="outside",
+            hovertemplate="%{x}: %{y:,.1f} GWh<extra></extra>",
+        )
+    )
+    figure.update_layout(
+        title="Exports, May to September Total, GWh", xaxis_title="Year", yaxis_title="GWh", showlegend=False
+    )
+    figure.update_xaxes(type="category")
+    st.plotly_chart(figure, width="stretch")
+    st.caption("Sum of monthly exports, May to September. A year is shown only when all five months are published.")
+
+    previous_year = selected_year - 1
+    current = balance_df[balance_df["year"] == selected_year].set_index("month_number")["export_mln_kwh"]
+    previous = balance_df[balance_df["year"] == previous_year].set_index("month_number")["export_mln_kwh"]
+    if previous.empty:
+        return
+
+    st.markdown(f"#### Exports, {selected_year} against {previous_year}")
+    months = sorted(current.index.astype(int).tolist())
+    month_names = [MONTH_ABBREVIATIONS[month - 1] for month in months]
+    current_values = current.reindex(months)
+    previous_values = previous.reindex(months)
+    change_pct = ((current_values / previous_values.where(previous_values != 0) - 1) * 100).round(1)
+    figure = go.Figure()
+    figure.add_trace(
+        go.Bar(x=month_names, y=previous_values, name=str(previous_year), hovertemplate="%{y:,.1f} GWh")
+    )
+    figure.add_trace(
+        go.Bar(
+            x=month_names,
+            y=current_values,
+            name=str(selected_year),
+            customdata=change_pct,
+            hovertemplate="%{y:,.1f} GWh (%{customdata:+.1f}% vs previous year)",
+        )
+    )
+    figure.update_layout(
+        title=f"Monthly Exports, {selected_year} vs {previous_year}, GWh",
+        barmode="group",
+        hovermode="x unified",
+        xaxis_title="Month",
+        yaxis_title="GWh",
+        legend_title="Year",
+    )
+    figure.update_xaxes(type="category")
+    st.plotly_chart(figure, width="stretch")
+    st.caption("Hover a month to see the change against the same month of the previous year.")
 
 
 def render_cross_border(year_df: pd.DataFrame, net_imports: pd.Series) -> None:
@@ -427,16 +571,24 @@ def render_key_insights(year_df: pd.DataFrame, net_imports: pd.Series) -> None:
     st.caption("Each card shows the most extreme month of the selected year; the month is in the grey line.")
 
 
-def render_data_notes(year_df: pd.DataFrame, selected_year: int, net_import_difference: float) -> None:
+def render_data_notes(
+    year_df: pd.DataFrame, selected_year: int, net_import_difference: float, is_latest_year: bool
+) -> None:
     """Render the data notes with the checks actually run on the selected year.
 
     Args:
         year_df: Balance rows for one year.
+        is_latest_year: Whether the selected year is the latest in the data; only it
+            may be partial, provided its months run from January without gaps.
         selected_year: Year shown on the page.
         net_import_difference: Largest gap between reported and calculated net imports (GWh).
     """
     months_present = len(year_df)
-    empty_values = int(year_df.isna().sum().sum())
+    empty_values = int(year_df.drop(columns=NOT_PUBLISHED_COLUMNS, errors="ignore").isna().sum().sum())
+    month_list = sorted(year_df["month_number"].astype(int).tolist())
+    months_complete = month_list == list(range(1, MONTHS_PER_YEAR + 1)) or (
+        is_latest_year and month_list == list(range(1, len(month_list) + 1))
+    )
     latest_month = format_month(year_df["date"].max()) if months_present else "n/a"
     if pd.isna(net_import_difference):
         net_import_note = "the file has no reported net imports column, so imports minus exports is used"
@@ -452,7 +604,7 @@ def render_data_notes(year_df: pd.DataFrame, selected_year: int, net_import_diff
         )
 
     checks_passed = (
-        months_present == MONTHS_PER_YEAR
+        months_complete
         and empty_values == 0
         and (pd.isna(net_import_difference) or net_import_difference <= NET_IMPORT_TOLERANCE_GWH)
     )
@@ -467,7 +619,15 @@ def render_data_notes(year_df: pd.DataFrame, selected_year: int, net_import_diff
   {latest_month}); {empty_values} empty values; {net_import_note}. These checks cover completeness
   and internal consistency only, not the accuracy of ESCO's published figures.
 - **Units.** GWh throughout (1 GWh = 1 million kWh).
-- **Other generation** is the residual between total generation and the named sources.
+- **Partial year.** The latest year covers only the months ESCO has published; its totals are not
+  comparable with full years.
+- **Solar.** ESCO publishes a separate solar row from 2026. Earlier years have no solar value (not
+  zero: not published).
+- **Other generation** is the residual between total generation and the named sources. In Aug to
+  Dec 2025 it is 0.3 to 1.3 GWh a month; ESCO's 2025 balance does not say what it is.
+- **Wind.** ESCO's 2025 balance names one plant (Kartli wind); from 2026 the row covers all wind plants.
+- **Hydro categories** (regulatory, seasonal, small) are ESCO's technical categories, not
+  regulated versus deregulated plants.
 - **Domestic generation coverage** is total generation divided by total consumption.
 """
         )
@@ -481,26 +641,41 @@ def main() -> None:
     st.write("Georgia's monthly electricity balance: generation by source, consumption and cross-border flows.")
 
     try:
-        balance_df = load_data(str(DATA_FILE))
-    except (FileNotFoundError, ValueError) as exc:
+        balance_df = load_data(str(DATA_FILE), DATA_FILE.stat().st_mtime_ns)
+    except (FileNotFoundError, ValueError, OSError) as exc:
         logger.error("Electricity balance could not be loaded: %s", exc)
         st.error(f"Electricity balance data could not be loaded: {exc}")
         st.stop()
 
     start_year, end_year = int(balance_df["year"].min()), int(balance_df["year"].max())
-    st.caption(f"Source: ESCO electricity balance, {start_year}–{end_year}, monthly. Values in GWh.")
+    st.caption(
+        f"Source: ESCO electricity balance, {start_year}–{year_label(balance_df, end_year)}, monthly. "
+        "Values in GWh."
+    )
 
-    available_years = sorted(balance_df["year"].unique(), reverse=True)
-    selected_year = int(st.selectbox("Year", available_years, index=0, key="electricity_balance_year"))
+    available_years = [int(year) for year in sorted(balance_df["year"].unique(), reverse=True)]
+    selected_year = int(
+        st.selectbox(
+            "Year",
+            available_years,
+            index=0,
+            format_func=lambda year: year_label(balance_df, year),
+            key="electricity_balance_year",
+        )
+    )
+    if year_label(balance_df, selected_year) != str(selected_year):
+        st.info(f"{year_label(balance_df, selected_year)}: totals and extremes cover the published months only.")
     year_df = balance_df[balance_df["year"] == selected_year].copy()
     net_imports, net_import_difference = resolve_net_imports(year_df)
 
     render_system_overview(year_df)
     render_demand_and_supply(year_df)
     render_generation_structure(year_df)
+    render_hydro_split(year_df)
     render_cross_border(year_df, net_imports)
+    render_export_comparisons(balance_df, selected_year)
     render_key_insights(year_df, net_imports)
-    render_data_notes(year_df, selected_year, net_import_difference)
+    render_data_notes(year_df, selected_year, net_import_difference, selected_year == end_year)
 
 
 main()

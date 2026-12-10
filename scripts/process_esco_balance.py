@@ -1,6 +1,8 @@
 """Process the raw ESCO electricity balance into the clean monthly dataset.
 
-Reads data/raw/esco/electricity_balance_monthly.csv (never modified), cleans
+Reads the raw yearly files in data/raw/esco/ (never modified): 2021-2025 in
+electricity_balance_monthly.csv and 2026 (partial) in
+electricity_balance_monthly_2026.csv. Combines them, cleans
 rounding artefacts, adds a date column and derived indicators, corrects known
 source-metadata defects with a logged record of every correction, and writes
 data/processed/esco/electricity_balance_monthly_clean.csv, which the dashboard
@@ -22,7 +24,11 @@ from pathlib import Path
 import pandas as pd
 
 REPO_ROOT: Path = Path(__file__).resolve().parents[1]
-INPUT_FILE: Path = REPO_ROOT / "data" / "raw" / "esco" / "electricity_balance_monthly.csv"
+RAW_DIR: Path = REPO_ROOT / "data" / "raw" / "esco"
+INPUT_FILES: tuple[Path, ...] = (
+    RAW_DIR / "electricity_balance_monthly.csv",
+    RAW_DIR / "electricity_balance_monthly_2026.csv",
+)
 OUTPUT_FILE: Path = REPO_ROOT / "data" / "processed" / "esco" / "electricity_balance_monthly_clean.csv"
 
 REQUIRED_COLUMNS: list[str] = [
@@ -39,6 +45,10 @@ REQUIRED_COLUMNS: list[str] = [
     "transportation_expenses_mln_kwh",
     "source_url",
 ]
+
+# ESCO publishes a separate solar row from 2026. Earlier files have no solar
+# column; it stays empty (not published) for those years, never 0.
+OPTIONAL_COLUMNS: list[str] = ["solar_mln_kwh"]
 
 # Values with an absolute size below this are rounding artefacts (e.g. -0.0001)
 # and are set to exactly 0.
@@ -90,6 +100,40 @@ def read_raw_balance(path: Path) -> pd.DataFrame:
         raise ValueError(f"Raw electricity balance is missing required columns: {missing_columns}")
 
     return balance_df
+
+
+def combine_raw_files(paths: tuple[Path, ...]) -> pd.DataFrame:
+    """Read every raw yearly file and stack them into one table.
+
+    Columns are aligned by name. A column that exists only in later files
+    (solar) is empty for the earlier years.
+
+    Args:
+        paths: Raw files, oldest first.
+
+    Returns:
+        Combined DataFrame sorted by year and month, with the solar column
+        placed after wind.
+
+    Raises:
+        ValueError: If a (year, month_number) appears more than once.
+    """
+    frames = [read_raw_balance(path) for path in paths]
+    for path, frame in zip(paths, frames):
+        logger.info("Read %s | rows: %d", path.relative_to(REPO_ROOT), len(frame))
+    combined = pd.concat(frames, ignore_index=True, sort=False)
+
+    duplicates = combined.duplicated(subset=["year", "month_number"])
+    if duplicates.any():
+        repeated = combined.loc[duplicates, ["year", "month_number"]].values.tolist()
+        raise ValueError(f"Months appear in more than one raw file: {repeated}")
+
+    for column in OPTIONAL_COLUMNS:
+        if column not in combined.columns:
+            combined[column] = pd.NA
+    ordered = [column for column in combined.columns if column != "solar_mln_kwh"]
+    ordered.insert(ordered.index("wind_mln_kwh") + 1, "solar_mln_kwh")
+    return combined[ordered].sort_values(["year", "month_number"]).reset_index(drop=True)
 
 
 def clean_rounding_artefacts(balance_df: pd.DataFrame) -> pd.DataFrame:
@@ -161,6 +205,10 @@ def add_indicators(balance_df: pd.DataFrame) -> pd.DataFrame:
 
     indicators_df["wind_share_pct"] = (
         indicators_df["wind_mln_kwh"] / indicators_df["generation_mln_kwh"] * 100
+    ).round(2)
+
+    indicators_df["solar_share_pct"] = (
+        indicators_df["solar_mln_kwh"] / indicators_df["generation_mln_kwh"] * 100
     ).round(2)
 
     indicators_df["other_generation_share_pct"] = (
@@ -270,7 +318,7 @@ def main() -> int:
     )
 
     try:
-        balance_df = read_raw_balance(INPUT_FILE)
+        balance_df = combine_raw_files(INPUT_FILES)
         balance_df = clean_rounding_artefacts(balance_df)
         balance_df = add_date_column(balance_df)
         balance_df = add_indicators(balance_df)
