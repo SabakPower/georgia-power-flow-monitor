@@ -74,10 +74,10 @@ UNASSIGNED_LABEL: str = "Not assigned to a buyer (ESCO file error)"
 OTHER_LABEL: str = "Other"
 # Buyer category -> legend label for the monthly chart. Categories not listed go to "Other".
 CATEGORY_LABELS: dict[str, str] = {
-    "public_service_supplier": "Public service suppliers (businesses)",
+    "public_service_supplier": "Public service suppliers",
     "universal_service_supplier": "Universal service suppliers (households, small business)",
     "distribution_network_losses": "Distribution grid losses",
-    "direct_consumers": "Large industrial consumers",
+    "direct_consumers": "Large direct consumers",
     "tso_transmission_loss_purchase": "Transmission grid losses (GSE)",
     "export": "Export",
 }
@@ -89,10 +89,10 @@ OTHER_CATEGORIES: set[str] = {
 }
 GROUP_ORDER: list[str] = [*CATEGORY_LABELS.values(), OTHER_LABEL, UNASSIGNED_LABEL]
 GROUP_COLOURS: dict[str, str] = {
-    "Public service suppliers (businesses)": "#636EFA",
+    "Public service suppliers": "#636EFA",
     "Universal service suppliers (households, small business)": "#EF553B",
     "Distribution grid losses": "#00CC96",
-    "Large industrial consumers": "#AB63FA",
+    "Large direct consumers": "#AB63FA",
     "Transmission grid losses (GSE)": "#FFA15A",
     "Export": "#19D3F3",
     OTHER_LABEL: "#B6E880",
@@ -101,10 +101,10 @@ GROUP_COLOURS: dict[str, str] = {
 
 # Reliance chart: one line per buyer category (export excluded).
 RELIANCE_LABELS: dict[str, str] = {
-    "public_service_supplier": "Public service suppliers (businesses)",
+    "public_service_supplier": "Public service suppliers",
     "universal_service_supplier": "Universal service suppliers (households, small business)",
     "distribution_network_losses": "Distribution grid losses",
-    "direct_consumers": "Large industrial consumers",
+    "direct_consumers": "Large direct consumers",
     "tso_transmission_loss_purchase": "Transmission grid losses (GSE)",
     "power_plants_own_use": "Power plants' own use",
 }
