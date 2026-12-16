@@ -51,14 +51,38 @@ and must never be labelled or analysed as such.
 
 - The October 2026 scope was 2022-2025, with 2026 deferred to January 2027.
 - On 2026-12-04, 2026 (January to October) was brought forward to the dashboard.
-  The electricity balance join is unchanged: it still covers 2022-2025, because
-  balance data for 2026 is not available yet.
+  On 2026-12-10 the electricity balance join was extended to January-October 2026,
+  once ESCO's 2026 balance data was added.
 
 ## Known source defects (preserved, not fixed)
 
 - Sold tariff, July 2024: published as `15,6159665` (comma decimal separator).
   Kept exactly as published and quoted in the CSV so the comma is not read as a
   column separator. Correction happens in the processing step and is logged there.
+
+## ESCO buyer-side report (PDF, used by the pipeline)
+
+### shesyidva_2022_ESCO.pdf to shesyidva_2026_ESCO.pdf
+
+- **Report (Georgian, as published):** კვალიფიციური საწარმოების მიერ მიღებული და
+  შესყიდული ელექტროენერგია ("Electricity received and purchased by qualified enterprises")
+- **Source URL:** https://esco.ge/electricity/electricity-trade
+- **Retrieval date:** 2022-2025 files on 2026-11-05; 2026 file on 2026-12-10
+  (taken from the files' saved dates).
+- **Coverage:** one PDF per year, January 2022 to October 2026. The 2026 file covers
+  January to October only.
+- **Content:** purchases by buyer category and by named buyer, each month split into
+  total, direct contract and exchange, and balancing.
+- **Unit:** the PDFs say kWh; values are read as GWh (million kWh). The buyer total
+  matches the seller-side report every month (check V5 in the processing script).
+- **Processing:** scripts/process_esco_demand_by_category.py writes
+  data/processed/esco/demand_by_category_monthly_clean.csv (dashboard),
+  demand_entities_monthly_clean.csv and pool_mirror_check_monthly.csv (repo only),
+  and demand_validation_report.txt.
+- **Known source issues (kept as published):** April to June 2023 buyer split does not
+  match the seller side (shown as "not assigned to a buyer"); July 2024 dispatcher line
+  of 0.694 GWh missing from the seller total; free suppliers and dispatcher losses are
+  not reported before 2024.
 
 ## Rules
 

@@ -1,0 +1,17 @@
+ESCO demand-side processing - validation report
+
+V1 total = direct + balancing, 5937 category rows: 0 unexpected fail (1 documented: July 2024 dispatcher line shows 0.694 balancing with blank total)
+V2 children sum to group row, 1212 comparisons: 0 fail
+V3 consumer groups sum to 'total consumed', 189 comparisons: 0 fail
+V4 sum of 12 months = annual column, 150 comparisons: 0 fail
+V5 buyer side (consumed+export+TSO+dispatcher) = seller grand total, 58 months: 6 documented exceptions, 0 unexplained
+
+Documented exceptions (buyer vs seller totals):
+  2022-03: total +0.038  [total column only (0.038 GWh); ESCO footnote on Akhatani HPP, 21-31 March 2022]
+  2023-04: non_balancing +12.363, balancing -12.364  [buyer-side direct exceeds seller-side direct; ESCO bulletin follows seller side]
+  2023-05: non_balancing +37.597, balancing -37.598  [buyer-side direct exceeds seller-side direct; ESCO bulletin follows seller side]
+  2023-06: non_balancing +6.990, balancing -6.991  [buyer-side direct exceeds seller-side direct; ESCO bulletin follows seller side]
+  2024-07: balancing +0.695  [dispatcher line 0.694 GWh missing from seller grand total; ESCO bulletin includes it]
+  2026-10: total -0.034, balancing -0.034  [buyer total 0.035 GWh below seller (balancing only); seller side ties to ESCO's published 310.2038 mln kWh; below the 0.05 GWh residual threshold]
+
+Rows written: demand 638, entities 392, mirror 58
