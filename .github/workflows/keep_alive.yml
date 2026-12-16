@@ -1,0 +1,43 @@
+# Keeps geopowerflow.streamlit.app awake on Streamlit Community Cloud, which puts apps
+# to sleep after 12 hours without traffic. Runs scripts/keep_alive.py every 6 hours;
+# GitHub's scheduler can start runs late, so 6 hours leaves margin. A failed run means
+# the app could not be confirmed as up, and GitHub emails the repository owner.
+name: Keep app awake
+
+on:
+  schedule:
+    - cron: "17 */6 * * *"  # 00:17, 06:17, 12:17, 18:17 UTC
+  workflow_dispatch:  # allows a manual run from the Actions tab
+
+permissions:
+  contents: read
+
+jobs:
+  keep-alive:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Install Playwright and Chromium
+        run: |
+          pip install playwright==1.63.0
+          python -m playwright install --with-deps chromium
+
+      - name: Open the app and wake it if asleep
+        run: python scripts/keep_alive.py
+
+      - name: Upload failure screenshot
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: keep-alive-failure
+          path: keep_alive_failure.png
+          if-no-files-found: ignore
+          retention-days: 7
