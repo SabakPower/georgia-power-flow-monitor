@@ -70,7 +70,7 @@ MONTH_ABBREVIATIONS: list[str] = [
 ]
 
 UNASSIGNED: str = "unassigned_to_buyer"
-UNASSIGNED_LABEL: str = "Not assigned to a buyer (ESCO file error)"
+UNASSIGNED_LABEL: str = "Not assigned to a buyer (buyer and seller files differ)"
 OTHER_LABEL: str = "Other"
 # Buyer category -> legend label for the monthly chart. Categories not listed go to "Other".
 CATEGORY_LABELS: dict[str, str] = {
@@ -388,7 +388,8 @@ def render_data_notes() -> None:
         st.markdown(
             """
 - **(a) Apr–Jun 2023.** The buyer file shows more direct-contract purchases than sellers
-  report selling; the difference is shown as "not assigned". The seller side is the reference.
+  report selling; the difference is shown as "not assigned". ESCO's monthly settlement
+  bulletins match the seller figures, so the seller side is the reference.
 - **(b) July 2024.** ESCO's seller total leaves out a 0.694 GWh dispatcher line that its
   official bulletin includes; the buyer side is shown as published.
 - **(c)** Free suppliers and dispatcher losses are not reported in ESCO's files before 2024.
