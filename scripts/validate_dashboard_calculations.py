@@ -67,12 +67,14 @@ def validate_dashboard_calculations(df: pd.DataFrame) -> None:
         df["hydro_mln_kwh"]
         + df["thermal_mln_kwh"]
         + df["wind_mln_kwh"]
+        + df["solar_mln_kwh"].fillna(0)
         + df["other_generation_mln_kwh"]
     )
 
     non_hydro_generation = (
         df["thermal_mln_kwh"]
         + df["wind_mln_kwh"]
+        + df["solar_mln_kwh"].fillna(0)
         + df["other_generation_mln_kwh"]
     )
 
@@ -80,7 +82,7 @@ def validate_dashboard_calculations(df: pd.DataFrame) -> None:
 
     check_numeric_match(
         df=df,
-        check_name="Generation mix total = Hydro + Thermal + Wind + Other",
+        check_name="Generation mix total = Hydro + Thermal + Wind + Solar + Other",
         calculated=total_generation,
         expected=df["generation_mln_kwh"],
     )
@@ -108,6 +110,9 @@ def validate_dashboard_calculations(df: pd.DataFrame) -> None:
     wind_non_hydro_share_pct = calculate_share_pct(
         df["wind_mln_kwh"], non_hydro_generation
     )
+    solar_non_hydro_share_pct = calculate_share_pct(
+        df["solar_mln_kwh"].fillna(0), non_hydro_generation
+    )
     other_non_hydro_share_pct = calculate_share_pct(
         df["other_generation_mln_kwh"], non_hydro_generation
     )
@@ -115,6 +120,7 @@ def validate_dashboard_calculations(df: pd.DataFrame) -> None:
     non_hydro_share_total = (
         thermal_non_hydro_share_pct
         + wind_non_hydro_share_pct
+        + solar_non_hydro_share_pct
         + other_non_hydro_share_pct
     )
 
@@ -122,7 +128,7 @@ def validate_dashboard_calculations(df: pd.DataFrame) -> None:
 
     check_numeric_match(
         df=df[valid_non_hydro_rows],
-        check_name="Thermal + Wind + Other shares within non-hydro = 100%",
+        check_name="Thermal + Wind + Solar + Other shares within non-hydro = 100%",
         calculated=non_hydro_share_total[valid_non_hydro_rows],
         expected=pd.Series(100.0, index=df[valid_non_hydro_rows].index),
     )
