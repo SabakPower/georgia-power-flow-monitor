@@ -160,11 +160,22 @@ CORRIDOR_NUMERIC: list[str] = [
 ]
 # Months in which the small-plant tariff follows the lowest regulated plant tariff (Enguri).
 SUMMER_MONTHS: tuple[int, ...] = (5, 6, 7, 8)
-SMALL_PLANT_COLOUR: str = px.colors.qualitative.Plotly[2]
-CORRIDOR_FILL: str = "rgba(99, 110, 250, 0.22)"
-NO_TRADE_FILL: str = "rgba(160, 160, 160, 0.30)"
-NO_TRADE_EDGE: str = "rgba(160, 160, 160, 0.9)"
-NO_TRADE_LEGEND: str = "rgba(160, 160, 160, 0.6)"
+# Corridor colours follow the Issue 03 brochure: blue = ESCO, green = trading on GENEX.
+CORRIDOR_SOLD_COLOUR: str = "#0B2463"  # navy
+CORRIDOR_SMALL_COLOUR: str = "#2E6FD8"  # strong blue
+CORRIDOR_FILL: str = "#E8F0FB"  # light blue
+CORRIDOR_FILL_EDGE: str = "#8FA8C8"  # muted grey-blue: outline of the band's legend swatch
+CORRIDOR_GENEX_COLOUR: str = "#13A085"  # teal green
+NO_TRADE_FILL: str = "#E3E6EA"  # light grey background, drawn under the band and tariff lines
+NO_TRADE_LEGEND: str = "#E3E6EA"
+CORRIDOR_GAP_LABEL: str = "Gap between the two tariffs"
+CORRIDOR_GAP_NOTE: str = "Gap = what buyer and<br>seller can gain<br>by trading"
+CORRIDOR_GAP_NOTE_X: pd.Timestamp = pd.Timestamp("2025-07-01")
+CORRIDOR_GAP_NOTE_Y: float = 72.0  # GEL/MWh: inside the summer 2025 band, below the GENEX dots
+CORRIDOR_SOURCE: str = (
+    "Sources: GENEX day-ahead market data; ESCO balancing tariffs. ESCO tariffs are regulated settlement "
+    "tariffs. Intraday trading suspended from 1 Oct 2026 to 1 Jul 2027."
+)
 # Summer 2026: the usual trading season, with no cleared volume.
 NO_TRADE_SUMMER_START: pd.Timestamp = pd.Timestamp("2026-07-01")
 NO_TRADE_SUMMER_END: pd.Timestamp = pd.Timestamp("2026-10-01")
@@ -899,7 +910,29 @@ def summarise_corridor(corridor_df: pd.DataFrame) -> dict[str, float | int]:
     }
 
 
-def build_corridor_chart(corridor_df: pd.DataFrame) -> go.Figure:
+def corridor_subtitle(summary: dict[str, float | int]) -> tuple[str, str]:
+    """The two subtitle lines of the corridor chart, built from the summary figures.
+
+    Args:
+        summary: Output of summarise_corridor.
+
+    Returns:
+        First line (months inside the band) and second line (average gaps).
+    """
+    inside, traded = int(summary["months_inside"]), int(summary["months_traded"])
+    months = f"all {traded}" if inside == traded else f"{inside} of {traded}"
+    first = f"The price stayed inside the band in {months} traded months."
+    # "About" figures are whole GEL/MWh, rounded down (110.5 reads as about 110); the cards show 1 decimal.
+    second = (
+        f"The gap averaged about {int(summary['gap_summer'])} GEL/MWh from May to August "
+        f"and about {int(summary['gap_other'])} in other months."
+    )
+    return first, second
+
+
+def build_corridor_chart(
+    corridor_df: pd.DataFrame, summary: dict[str, float | int] | None = None
+) -> go.Figure:
     """Two panels on one time axis: the ESCO tariff band with GENEX prices, and GENEX volume.
 
     Tariffs are monthly values, drawn as steps across each month. GENEX dots and
@@ -907,24 +940,28 @@ def build_corridor_chart(corridor_df: pd.DataFrame) -> go.Figure:
 
     Args:
         corridor_df: Validated corridor table.
+        summary: Output of summarise_corridor, for the subtitle. Computed here when None.
 
     Returns:
         Plotly figure.
     """
+    if summary is None:
+        summary = summarise_corridor(corridor_df)
     # Step lines need one extra point at the end so the last month is drawn in full.
     step_x = list(corridor_df["date"]) + [corridor_df["date"].iloc[-1] + pd.offsets.MonthBegin(1)]
     small_y = list(corridor_df["small_plant_tariff_gel_per_mwh"].astype(float))
     sold_y = list(corridor_df["sold_tariff_gel_per_mwh"].astype(float))
     traded = corridor_df["inside_corridor"] != "not_traded"
 
-    figure = make_subplots(rows=2, cols=1, shared_xaxes=True, row_heights=[0.67, 0.33], vertical_spacing=0.06)
+    figure = make_subplots(rows=2, cols=1, shared_xaxes=True, row_heights=[0.67, 0.33], vertical_spacing=0.09)
     figure.add_trace(
         go.Scatter(
             x=step_x,
             y=small_y + small_y[-1:],
             mode="lines",
-            line={"shape": "hv", "color": SMALL_PLANT_COLOUR, "width": 2},
-            name="ESCO small-plant tariff",
+            line={"shape": "hv", "color": CORRIDOR_SMALL_COLOUR, "width": 2},
+            name="ESCO tariff paid to small plants",
+            legendrank=3,
             hoverinfo="skip",
         ),
         row=1,
@@ -935,10 +972,11 @@ def build_corridor_chart(corridor_df: pd.DataFrame) -> go.Figure:
             x=step_x,
             y=sold_y + sold_y[-1:],
             mode="lines",
-            line={"shape": "hv", "color": ESCO_COLOUR, "width": 2},
+            line={"shape": "hv", "color": CORRIDOR_SOLD_COLOUR, "width": 2},
             fill="tonexty",
             fillcolor=CORRIDOR_FILL,
             name="ESCO balancing tariff (sold)",
+            legendrank=2,
             hoverinfo="skip",
         ),
         row=1,
@@ -955,8 +993,8 @@ def build_corridor_chart(corridor_df: pd.DataFrame) -> go.Figure:
             ].to_numpy(),
             hovertemplate=(
                 "%{customdata[0]}<br>ESCO balancing tariff (sold): %{customdata[1]:,.2f} GEL/MWh"
-                "<br>ESCO small-plant tariff: %{y:,.2f} GEL/MWh"
-                "<br>Gap between tariffs: %{customdata[2]:,.2f} GEL/MWh<extra></extra>"
+                "<br>ESCO tariff paid to small plants: %{y:,.2f} GEL/MWh"
+                "<br>Gap between the two tariffs: %{customdata[2]:,.2f} GEL/MWh<extra></extra>"
             ),
             showlegend=False,
         ),
@@ -968,13 +1006,14 @@ def build_corridor_chart(corridor_df: pd.DataFrame) -> go.Figure:
             x=corridor_df.loc[traded, "mid_month"],
             y=corridor_df.loc[traded, "genex_traded_price_gel_per_mwh"],
             mode="markers",
-            marker={"size": 10, "color": GENEX_COLOUR, "line": {"width": 1, "color": "white"}},
+            marker={"size": 12, "color": CORRIDOR_GENEX_COLOUR, "line": {"width": 1.5, "color": "white"}},
             customdata=corridor_df.loc[traded, ["month_display", "days_traded", "volume_gwh"]].to_numpy(),
             hovertemplate=(
                 "%{customdata[0]}<br>Traded price on GENEX: %{y:,.2f} GEL/MWh"
-                "<br>Traded days: %{customdata[1]}<br>Volume: %{customdata[2]:,.3f} GWh<extra></extra>"
+                "<br>Traded days: %{customdata[1]}<br>Traded volume: %{customdata[2]:,.3f} GWh<extra></extra>"
             ),
             name="Traded price on GENEX",
+            legendrank=1,
         ),
         row=1,
         col=1,
@@ -983,24 +1022,56 @@ def build_corridor_chart(corridor_df: pd.DataFrame) -> go.Figure:
         go.Bar(
             x=corridor_df.loc[traded, "mid_month"],
             y=corridor_df.loc[traded, "volume_gwh"],
-            marker={"color": GENEX_COLOUR},
+            marker={"color": CORRIDOR_GENEX_COLOUR},
             width=20 * 24 * 3600 * 1000,  # 20 days in milliseconds
             customdata=corridor_df.loc[traded, ["month_display"]].to_numpy(),
-            hovertemplate="%{customdata[0]}<br>Volume on GENEX: %{y:,.3f} GWh<extra></extra>",
-            name="Volume on GENEX",
-            showlegend=False,
+            hovertemplate="%{customdata[0]}<br>Traded volume on GENEX: %{y:,.3f} GWh<extra></extra>",
+            name="Traded volume on GENEX",
+            legendrank=4,
         ),
         row=2,
         col=1,
     )
-    # Summer 2026 is drawn over the band, semi-transparent, so the whole season reads as one
-    # block; dashed edges mark where it starts and ends, and a legend entry explains it.
+    # Legend-only swatches for the band and for summer 2026 (both are shapes, not traces).
+    figure.add_trace(
+        go.Scatter(
+            x=[None],
+            y=[None],
+            mode="markers",
+            marker={
+                "symbol": "square",
+                "size": 14,
+                "color": CORRIDOR_FILL,
+                "line": {"width": 1, "color": CORRIDOR_FILL_EDGE},
+            },
+            name=CORRIDOR_GAP_LABEL,
+            legendrank=5,
+            hoverinfo="skip",
+        ),
+        row=1,
+        col=1,
+    )
+    figure.add_trace(
+        go.Scatter(
+            x=[None],
+            y=[None],
+            mode="markers",
+            marker={"symbol": "square", "size": 14, "color": NO_TRADE_LEGEND},
+            name="Summer 2026: no trades",
+            legendrank=6,
+            hoverinfo="skip",
+        ),
+        row=1,
+        col=1,
+    )
+    # Summer 2026 is a background block, drawn under the band and tariff lines so the reader
+    # sees the gap stayed open in July to September 2026 while nothing traded.
     figure.add_vrect(
         x0=NO_TRADE_SUMMER_START,
         x1=NO_TRADE_SUMMER_END,
         fillcolor=NO_TRADE_FILL,
-        line={"color": NO_TRADE_EDGE, "width": 1, "dash": "dot"},
-        layer="above",
+        line={"width": 0},
+        layer="below",
         row="all",
         col=1,
     )
@@ -1012,29 +1083,50 @@ def build_corridor_chart(corridor_df: pd.DataFrame) -> go.Figure:
         text="<b>Summer 2026:<br>no trades</b>",
         showarrow=False,
         yanchor="bottom",
-        font={"size": 12},
+        font={"size": 12, "color": "#444444"},
     )
-    figure.add_trace(
-        go.Scatter(
-            x=[None],
-            y=[None],
-            mode="markers",
-            marker={"symbol": "square", "size": 14, "color": NO_TRADE_LEGEND},
-            name="Summer 2026: no trades",
-            legendrank=1100,
-            hoverinfo="skip",
-        ),
-        row=1,
-        col=1,
+    figure.add_annotation(
+        x=CORRIDOR_GAP_NOTE_X,
+        y=CORRIDOR_GAP_NOTE_Y,
+        xref="x",
+        yref="y",
+        text=CORRIDOR_GAP_NOTE,
+        showarrow=False,
+        align="center",
+        font={"size": 11, "color": CORRIDOR_SOLD_COLOUR},
     )
+    figure.add_annotation(
+        x=0,
+        y=1.0,
+        xref="x2 domain",
+        yref="y2 domain",
+        text="Traded volume, GWh",
+        showarrow=False,
+        xanchor="left",
+        yanchor="bottom",
+        font={"size": 12, "color": "#444444"},
+    )
+    first_line, second_line = corridor_subtitle(summary)
     figure.update_layout(
-        title="Traded Price on GENEX Between Two ESCO Tariffs, GEL/MWh",
-        legend={"orientation": "h", "yanchor": "top", "y": -0.12, "xanchor": "left", "x": 0},
+        title={
+            "text": "Traded Price on GENEX Between Two ESCO Tariffs, GEL/MWh",
+            "subtitle": {"text": f"{first_line}<br>{second_line}"},
+        },
+        legend={
+            "orientation": "h",
+            "yanchor": "top",
+            "y": -0.12,
+            "xanchor": "left",
+            "x": 0,
+            "traceorder": "normal",
+        },
         hovermode="closest",
-        margin={"t": 90},
+        margin={"t": 130},
     )
     figure.update_yaxes(title_text="GEL/MWh", rangemode="tozero", row=1, col=1)
-    figure.update_yaxes(title_text="GWh", rangemode="tozero", row=2, col=1)
+    figure.update_yaxes(rangemode="tozero", row=2, col=1)
+    # The axis ends with September 2026, where the no-trade block ends.
+    figure.update_xaxes(range=[corridor_df["date"].iloc[0], NO_TRADE_SUMMER_END])
     figure.update_xaxes(dtick="M3", tickformat="%b %Y", row=2, col=1)
     return figure
 
@@ -1052,8 +1144,8 @@ def render_corridor(corridor_df: pd.DataFrame) -> None:
         "Traded months inside the band",
         f"{summary['months_inside']} of {summary['months_traded']}",
         border=True,
-        help="Months with cleared volume where the traded price on GENEX was above ESCO's small-plant "
-        "tariff and below ESCO's balancing tariff (sold).",
+        help="Months with cleared volume where the traded price on GENEX was above ESCO's tariff paid "
+        "to small plants and below ESCO's balancing tariff (sold).",
     )
     gap_column.metric(
         "Gap between the tariffs, May to Aug",
@@ -1062,7 +1154,7 @@ def render_corridor(corridor_df: pd.DataFrame) -> None:
         delta_color="off",
         delta_arrow="off",
         border=True,
-        help="Simple average of ESCO's balancing tariff (sold) minus ESCO's small-plant tariff, "
+        help="Simple average of ESCO's balancing tariff (sold) minus ESCO's tariff paid to small plants, "
         "over all months shown.",
     )
     season_column.metric(
@@ -1071,15 +1163,16 @@ def render_corridor(corridor_df: pd.DataFrame) -> None:
         border=True,
         help="Share of all volume cleared on GENEX in the months shown.",
     )
-    st.plotly_chart(build_corridor_chart(corridor_df), width="stretch")
+    st.plotly_chart(build_corridor_chart(corridor_df, summary), width="stretch")
     st.caption(
-        "Band: from ESCO's small-plant tariff (what ESCO pays small deregulated plants for output not sold "
-        "under contract or on the exchange, Market Rules Art. 36¹(2)) up to ESCO's balancing tariff, sold "
-        "(what buyers pay ESCO for balancing electricity, Art. 14(3)). Both are regulated settlement tariffs. "
-        "Dots: traded price on GENEX, monthly, volume-weighted. Lower panel: volume on GENEX; an empty month "
-        "had no cleared volume. July to September is normally the main trading season. Intraday trading "
-        "suspended from 1 Oct 2026 to 1 Jul 2027."
+        "Band (gap between the two tariffs): from ESCO's tariff paid to small plants (what ESCO pays small "
+        "deregulated plants for output not sold under contract or on the exchange, Market Rules Art. 36¹(2)) "
+        "up to ESCO's balancing tariff, sold (what buyers pay ESCO for balancing electricity, Art. 14(3)). "
+        "Both are regulated settlement tariffs. Dots: traded price on GENEX, monthly, volume-weighted. Lower "
+        "panel: traded volume on GENEX; an empty month had no cleared volume. May to August is normally the "
+        "main trading season."
     )
+    st.caption(CORRIDOR_SOURCE)
 
 
 def render_kpis(daily_df: pd.DataFrame, monthly_df: pd.DataFrame) -> None:

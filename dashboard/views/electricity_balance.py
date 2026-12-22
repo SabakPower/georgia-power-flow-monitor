@@ -2,7 +2,8 @@
 
 Shows ESCO's monthly electricity balance for Georgia: generation by source,
 the hydro split by plant category, consumption and cross-border flows, one
-selected year at a time, plus exports compared across years. All values are in
+selected year at a time, plus exports compared across years and a fixed comparison
+of June 2026 with an average June (2022 to 2025). All values are in
 GWh (1 GWh = 1 million kWh). The latest year may be partial (ESCO publishes
 month by month); it is labelled with its months.
 
@@ -20,6 +21,8 @@ import pandas as pd
 import plotly.express as px
 import plotly.graph_objects as go
 import streamlit as st
+
+from june_comparison import render_june_comparison_section
 
 BASE_DIR: Path = Path(__file__).resolve().parents[2]
 DATA_FILE: Path = BASE_DIR / "data" / "processed" / "esco" / "electricity_balance_monthly_clean.csv"
@@ -42,7 +45,7 @@ NON_HYDRO_COLUMNS: list[str] = ["thermal_mln_kwh", "wind_mln_kwh", "solar_mln_kw
 # ESCO's technical hydro categories. They are not the same as regulated versus
 # deregulated plants: small plants are deregulated by law, seasonal is a mix.
 HYDRO_CATEGORY_LABELS: dict[str, str] = {
-    "hydro_regulatory_mln_kwh": "Regulatory (reservoir)",
+    "hydro_regulatory_mln_kwh": "Reservoir (regulatory) hydro",
     "hydro_seasonal_mln_kwh": "Seasonal",
     "hydro_small_mln_kwh": "Small",
 }
@@ -674,6 +677,7 @@ def main() -> None:
     render_hydro_split(year_df)
     render_cross_border(year_df, net_imports)
     render_export_comparisons(balance_df, selected_year)
+    render_june_comparison_section(balance_df)
     render_key_insights(year_df, net_imports)
     render_data_notes(year_df, selected_year, net_import_difference, selected_year == end_year)
 
